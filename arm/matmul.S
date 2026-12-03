@@ -9,7 +9,7 @@
 // void rz_quantize_q8_0(const float *x, uint64 K, int8 *xq, float *xs)            (quantize_x_q8_0_to)
 // void rz_matmul_q8_0_range(const void *W, const int8 *xq, const float *xs, float *out,
 //                           uint64 K, uint64 r0, uint64 r1)                         (matmul_q8_0_range)
-//   W bit 0 set = Q4_0 split rows [K/2 nibble bytes][K/32 fp16] (engine desc_tag_q4), else Q8_0 [K int8][K/32 fp16].
+//   W bit 0 set = Q4_0 split rows [K/2 nibble bytes][K/32 fp16], upstream nibble order (engine desc_tag_q4), else Q8_0 [K int8][K/32 fp16].
 //   out[r] for r in [r0, r1). K must be a multiple of 128 (every K of the Qwen3.5 2B and 4B files is).
 #include "asm.h"
 
@@ -124,21 +124,31 @@ FUNC rz_quantize_q8_0
     fmla    \bHi\().4s, v9.4s, v11.s[\j]
 .endm
 
-.macro LOAD_Q8
+.macro LOAD_Q8 hi
     ld1     {v0.16b, v1.16b}, [x14], #32
     ld1     {v2.16b, v3.16b}, [x16], #32
     ld1     {v4.16b, v5.16b}, [x17], #32
 .endm
 
-// Q4_0: 16 bytes per block, low nibble = element j, high = j + 16, stored q + 8 (v14 = 0x0f, v15 = 8)
-.macro LOAD_Q4
+// Q4_0, upstream llm.asm order: a 32-byte group holds 2 blocks, low nibbles = the first (hi = 0), high nibbles = the
+// second (hi = 1, which reloads the group from L1 and steps past it), stored q + 8 (v14 = 0x0f, v15 = 8)
+.macro LOAD_Q4 hi
     ld1     {v0.16b, v1.16b}, [x14], #32
-    ld1     {v2.16b}, [x16], #16
-    ld1     {v4.16b}, [x17], #16
-    ushr    v3.16b, v2.16b, #4
+.if \hi
+    ld1     {v2.16b, v3.16b}, [x16], #32
+    ld1     {v4.16b, v5.16b}, [x17], #32
+    ushr    v2.16b, v2.16b, #4
+    ushr    v3.16b, v3.16b, #4
+    ushr    v4.16b, v4.16b, #4
+    ushr    v5.16b, v5.16b, #4
+.else
+    ld1     {v2.16b, v3.16b}, [x16]
+    ld1     {v4.16b, v5.16b}, [x17]
     and     v2.16b, v2.16b, v14.16b
-    ushr    v5.16b, v4.16b, #4
+    and     v3.16b, v3.16b, v14.16b
     and     v4.16b, v4.16b, v14.16b
+    and     v5.16b, v5.16b, v14.16b
+.endif
     sub     v2.16b, v2.16b, v15.16b
     sub     v3.16b, v3.16b, v15.16b
     sub     v4.16b, v4.16b, v15.16b
@@ -206,13 +216,13 @@ FUNC rz_quantize_q8_0
     fmul    v11.4s, v11.4s, v12.4s
     prfm    pldl1strm, [x16, #512]
     prfm    pldl1strm, [x17, #512]
-    \load
+    \load   0
     DOT2    v16, v17, v24, v25, 0
-    \load
+    \load   1
     DOT2    v18, v19, v26, v27, 1
-    \load
+    \load   0
     DOT2    v20, v21, v28, v29, 2
-    \load
+    \load   1
     DOT2    v22, v23, v30, v31, 3
     subs    x5, x5, #1
     b.ne    2b

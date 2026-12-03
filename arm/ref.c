@@ -49,9 +49,9 @@ void ref_matmul_q8_0_range(const void *W, const int8_t *xq, const float *xs, flo
         float acc[4][8] = {{0}};
         for (uint64_t b = 0; b < K / 32; b++) {
             int8_t w[32];
-            if (q4) for (int j = 0; j < 16; j++) {
-                uint8_t v = row[b * 16 + j];
-                w[j] = (int8_t)((v & 15) - 8); w[j + 16] = (int8_t)((v >> 4) - 8);
+            if (q4) for (int j = 0; j < 32; j++) {  // upstream llm.asm order: byte j of group b/2, block b odd = high nibble
+                uint8_t v = row[b / 2 * 32 + j];
+                w[j] = (int8_t)(((b & 1 ? v >> 4 : v) & 15) - 8);
             } else memcpy(w, row + b * 32, 32);
             float s = rz_f16(sc[b]) * xs[b];
             int a = (b * 32 < (K & ~(uint64_t)127)) ? (int)(b & 3) : 0;  // tail blocks go to accumulator 0

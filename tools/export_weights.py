@@ -195,12 +195,13 @@ def quantize_q4_0_blocks(w: np.ndarray):
 
 def quantize_matrix_q4_0_row_split(w: np.ndarray) -> bytes:
     """ringzero (M7): per-row split Q4_0: [K/2 nibble bytes][K/32 fp16 d] per row (row stride K/2 + K/16, a 64-byte
-    multiple for K % 512 == 0). In each 16-byte block byte j holds element j in the low nibble and element j + 16 in the
-    high nibble, both stored as q + 8 (llama.cpp block_q4_0 order)."""
+    multiple for K % 512 == 0). Upstream llm.asm nibble order: in each 32-byte group g byte j holds element 64g + j in
+    the low nibble and element 64g + 32 + j in the high nibble, both stored as q + 8."""
     M, K = w.shape
+    assert K % 64 == 0, f"K={K} must be a multiple of 64 for Q4_0"
     q, d16 = quantize_q4_0_blocks(w)
-    u = (q + np.int8(8)).astype(np.uint8)
-    nib = (u[:, :, :16] | (u[:, :, 16:] << 4)).reshape(M, K // 2)
+    u = (q + np.int8(8)).astype(np.uint8).reshape(M, K // 64, 2, 32)
+    nib = (u[:, :, 0, :] | (u[:, :, 1, :] << 4)).reshape(M, K // 2)
     row = np.concatenate([nib, d16.astype("<f2").view(np.uint8).reshape(M, K // 16)], axis=1)
     return row.tobytes()
 

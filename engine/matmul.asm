@@ -2,7 +2,8 @@
 ; Do not edit here: change upstream and re-vendor. ringzero changes (M4.8 batched prefill), all marked "ringzero":
 ; quantize_x_q8_0_to (caller buffers), matmul_q8_0_batch_range, quantize_batch_q8_0 and the bmm_* job.
 ; ringzero (M7): Q4_0 weights (W4A8). A weight pointer with bit 0 set (transformer.asm desc_tag_q4) is a Q4_0 split-row
-; tensor [K/2 nibble bytes][K/32 fp16 d]: matmul_q8_0_range jumps to matmul_q4_0_range, and the batch kernels unpack
+; tensor [K/2 nibble bytes][K/32 fp16 d], upstream llm.asm nibble order (32-byte group g: byte j = element 64g+j low,
+; 64g+32+j high): matmul_q8_0_range jumps to matmul_q4_0_range, and the batch kernels unpack
 ; each Q4_0 row once into a per-thread Q8_0 row (q - 8 as int8, same fp16 scales) and run unchanged on it. The integer
 ; block dots and the float sequence are the Q8 kernel's, so a Q4_0 row gives bit for bit what the Q8 kernel gives on
 ; its int8 unpacking, in decode and in both batch kernels.
@@ -470,18 +471,14 @@ align 16
     ret
 
 ; Macro (ringzero M7): 1-row x 4-block Q4_0 x INT8 body, the INT8_1ROW_4BLK sequence with the weight loads replaced by
-; a nibble unpack (llama.cpp bytes_from_nibbles_32 order: low nibbles = elements 0-15, high = 16-31, minus 8).
+; a nibble unpack (upstream llm.asm order: a 32-byte group holds 2 blocks, low nibbles = the first, high = the second, minus 8).
 ;   rax = w (nibbles of the current row), r8 = s_cur = w + K/2, r10 = nibble offset (= rbx / 2), rbx = xq offset
 ;   ymm13 = 32 x 0x0F, ymm14 = 32 x 8, ymm12 / ymm15 / ymm0..3 as in INT8_1ROW_4BLK
 %macro Q4_1ROW_4BLK 0
     Q8_PREFETCH [r8 + r10]              ; one line per 4 blocks, ~one row ahead (as the Q8 kernel)
 
-    vmovdqu    xmm6,  [rax + r10]
-    vmovdqu    xmm7,  [rax + r10 + 16]
-    vpsrlw     xmm8,  xmm6, 4
-    vpsrlw     xmm9,  xmm7, 4
-    vinserti128 ymm6, ymm6, xmm8, 1
-    vinserti128 ymm7, ymm7, xmm9, 1
+    vmovdqu    ymm6,  [rax + r10]
+    vpsrlw     ymm7,  ymm6, 4
     vpand      ymm6,  ymm6, ymm13
     vpand      ymm7,  ymm7, ymm13
     vpsubb     ymm6,  ymm6, ymm14
@@ -503,12 +500,8 @@ align 16
     vfmadd231ps ymm0, ymm6, ymm8
     vfmadd231ps ymm1, ymm7, ymm9
 
-    vmovdqu    xmm6,  [rax + r10 + 32]
-    vmovdqu    xmm7,  [rax + r10 + 48]
-    vpsrlw     xmm8,  xmm6, 4
-    vpsrlw     xmm9,  xmm7, 4
-    vinserti128 ymm6, ymm6, xmm8, 1
-    vinserti128 ymm7, ymm7, xmm9, 1
+    vmovdqu    ymm6,  [rax + r10 + 32]
+    vpsrlw     ymm7,  ymm6, 4
     vpand      ymm6,  ymm6, ymm13
     vpand      ymm7,  ymm7, ymm13
     vpsubb     ymm6,  ymm6, ymm14
@@ -623,12 +616,8 @@ align 16
     xor     ebx, ebx                    ; nibble offset
     xor     r9d, r9d                    ; int8 offset
 %%blk:
-    vmovdqu    xmm4, [rax + rbx]
-    vmovdqu    xmm5, [rax + rbx + 16]
-    vpsrlw     xmm6, xmm4, 4
-    vpsrlw     xmm7, xmm5, 4
-    vinserti128 ymm4, ymm4, xmm6, 1
-    vinserti128 ymm5, ymm5, xmm7, 1
+    vmovdqu    ymm4, [rax + rbx]
+    vpsrlw     ymm5, ymm4, 4
     vpand      ymm4, ymm4, ymm8
     vpand      ymm5, ymm5, ymm8
     vpsubb     ymm4, ymm4, ymm9
@@ -813,12 +802,8 @@ align 16
 ; ----------------------------------------------------------------------------
 ; Q4V_BLK2 nib, xoff, perm0, perm1, acc0, acc1, ntok, acc0 t1, acc1 t1: 2 of the 4 blocks, nibbles at [rax + r13 + nib]
 %macro Q4V_BLK2 9
-    vmovdqu    xmm10, [rax + r13 + %1]
-    vmovdqu    xmm11, [rax + r13 + %1 + 16]
-    vpsrlw     xmm15, xmm10, 4
-    vinserti128 ymm10, ymm10, xmm15, 1
-    vpsrlw     xmm15, xmm11, 4
-    vinserti128 ymm11, ymm11, xmm15, 1
+    vmovdqu    ymm10, [rax + r13 + %1]
+    vpsrlw     ymm11, ymm10, 4
     vpand      ymm10, ymm10, ymm14
     vpand      ymm11, ymm11, ymm14
     vmovdqa    ymm12, [r12 + rbx + %2]

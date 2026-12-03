@@ -33,11 +33,11 @@ pub fn selftest() -> Option<bool> {
             let dst = core::slice::from_raw_parts_mut(q8, ROWS * s8);
             for r in 0..ROWS {
                 let (a, b) = (&src[r * s4..(r + 1) * s4], &mut dst[r * s8..(r + 1) * s8]);
-                for blk in 0..k / 32 {
-                    for j in 0..16 {
-                        let v = a[blk * 16 + j];
-                        b[blk * 32 + j] = ((v & 15) as i8 - 8) as u8;
-                        b[blk * 32 + j + 16] = ((v >> 4) as i8 - 8) as u8;
+                for g in 0..k / 64 {
+                    for j in 0..32 {
+                        let v = a[g * 32 + j]; // upstream llm.asm order: 64g + j low nibble, 64g + 32 + j high
+                        b[g * 64 + j] = ((v & 15) as i8 - 8) as u8;
+                        b[g * 64 + j + 32] = ((v >> 4) as i8 - 8) as u8;
                     }
                 }
                 b[k..].copy_from_slice(&a[k / 2..]);
