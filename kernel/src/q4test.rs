@@ -8,7 +8,7 @@ const CTX_MMAP_BASE: usize = 0;
 const CTX_DIM: usize = 88;
 const CTX_HIDDEN_DIM: usize = 96;
 const CTX_LAYER_TABLE: usize = 168;
-const QTYPE_Q4_0: u32 = 2;
+const QTYPE_Q4_0: u32 = 1;
 const ROWS: usize = 64;
 
 /// None when layer 0 has no Q4_0 MLP tensors (Q8 models), else PASS/FAIL.

@@ -1,6 +1,6 @@
 ; VENDORED from llm.asm by Alexey Fateev (alesha-pro), https://github.com/alesha-pro/llm.asm (MIT); taken via our fork github.com/tcsenpai/llm.asm, branch qwen35-kernel, commit 1c73255 (adds Qwen3.5) (shared/constants.inc).
 ; Do not edit here: change upstream and re-vendor. Unmodified below this header except the ringzero M7 lines marked
-; "ringzero" (.asmbin v4: Q4_0 slot types, untied lm_head, Hv = k * Hk DeltaNet).
+; "ringzero" (.asmbin v3 + HDR_FLAG_Q4_LAYERS: Q4_0 slot types, untied lm_head, Hv = k * Hk DeltaNet).
 ; ============================================================================
 ; constants.inc — Linux x86-64 syscalls, .asmbin header layout, Runtime struct
 ; Pure x86-64 NASM assembly (zero libc, zero external dependencies)
@@ -49,7 +49,6 @@
 %define ASMBIN_MAGIC        0x4C4D5341  ; "ASML"
 %ifdef QWEN35
 %define ASMBIN_VERSION_V3   3
-%define ASMBIN_VERSION_V4   4           ; ringzero (M7): v3 + descriptor slot quant types + HDR_OFF_LM_HEAD
 %else
 %define ASMBIN_VERSION      1
 %define ASMBIN_VERSION_V2   2
@@ -57,6 +56,13 @@
 %define HDR_FLAG_TIED_EMB   1
 %define HDR_FLAG_QK_NORM    2
 %define HDR_FLAG_FP16_SCALES 4
+%ifdef QWEN35
+; ringzero (M7): same bit values as upstream llm.asm. Q4_LAYERS = some descriptor slots are Q4_0 (see DESC_QTYPES);
+; Q4_EMBED / Q4K are upstream variants this kernel refuses.
+%define HDR_FLAG_Q4_LAYERS  8
+%define HDR_FLAG_Q4_EMBED   16
+%define HDR_FLAG_Q4K        32
+%endif
 
 %define HDR_MAGIC           0
 %define HDR_VERSION         4
@@ -104,7 +110,7 @@
 %define HDR_TOK_NL          204
 %define HDR_TOK_NL2         208
 %define HDR_ARGMAX_LIMIT    212         ; valid token ids are < this (0 -> vocab_size)
-%define HDR_OFF_LM_HEAD     216         ; ringzero (M7), v4: u64 untied lm_head (Q8_0) offset, 0 = tied to embed
+%define HDR_OFF_LM_HEAD     216         ; ringzero (M7): u64 untied lm_head (Q8_0) offset, 0 = tied to embed
 ; 224..255 reserved (zero)
 %endif
 
@@ -112,8 +118,8 @@
 ; --- Per-layer descriptor table (HDR_OFF_LAYER_TABLE, n_layers entries) ---
 %define DESC_STRIDE         136         ; u32 type, u32 reserved, 16 x u64 absolute file offsets
 %define DESC_TYPE           0
-%define DESC_QTYPES         4           ; ringzero (M7), v4: 2 bits per slot i at bit 2i: 0 f32/none, 1 Q8_0, 2 Q4_0
-%define QTYPE_Q4_0          2
+%define DESC_QTYPES         4           ; ringzero (M7): weight type, 2 bits per slot i at bit 2i: 0 Q8_0 (or unused), 1 Q4_0
+%define QTYPE_Q4_0          1
 %define DESC_OFFS           8
 %define LAYER_TYPE_FULL_ATTN 0          ; Qwen3 full attention (only type the kernel runs)
 %define LAYER_TYPE_LINEAR_ATTN 1        ; Qwen3.5 gated DeltaNet

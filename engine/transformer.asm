@@ -2,7 +2,7 @@
 ; Do not edit here: change upstream and re-vendor. ringzero changes (M2.5), all marked "ringzero": optional
 ; FP16 KV cache (-DKV_F16): vcvtps2ph on store, dot_f16_avx2 / saxpy_f16_avx2 in gqa_attn_range; and
 ; model_init lets max_seq_override exceed the header's max_seq_len; rope_heads and g_dn_job are global for the
-; batched prefill (M4.8, engine/prefill.asm). M7 (.asmbin v4, all "ringzero"): v4 accepted, Q4_0 slot types tagged into
+; batched prefill (M4.8, engine/prefill.asm). M7 (all "ringzero"; .asmbin stays v3): Q4_0 slot types (HDR_FLAG_Q4_LAYERS) tagged into
 ; bit 0 of the slot pointers (desc_tag_q4, also called by prefill.asm), untied lm_head (CTX_LM_HEAD_PTR), DeltaNet with
 ; Hv = ratio * Hk (V head h reads K head h / ratio, q/k copied before the in-place l2norm).
 ; ============================================================================
@@ -195,10 +195,11 @@ model_init:
     cmp     dword [r15 + HDR_MAGIC], ASMBIN_MAGIC
     jne     .err_bad_hdr
 %ifdef QWEN35
-    mov     eax, [r15 + HDR_VERSION]    ; ringzero (M7): v3 or v4
-    sub     eax, ASMBIN_VERSION_V3
-    cmp     eax, 1
-    ja      .err_bad_hdr
+    mov     eax, [r15 + HDR_VERSION]    ; ringzero (M7): v3 only (upstream llm.asm's v4 = Qwen3 dense Q4 is not ours)
+    cmp     eax, ASMBIN_VERSION_V3
+    jne     .err_bad_hdr
+    test    dword [r15 + HDR_FLAGS], HDR_FLAG_Q4_EMBED | HDR_FLAG_Q4K   ; upstream Q4 variants this kernel cannot run
+    jnz     .err_bad_hdr
     cmp     eax, eax                    ; ZF = 1 for the jne below
 %else
     mov     eax, [r15 + HDR_VERSION]
@@ -357,9 +358,7 @@ model_init:
     add     rax, r15
     mov     [rbx + CTX_FINAL_NORM_PTR], rax
 %ifdef QWEN35
-    mov     rax, [rbx + CTX_EMB_PTR]    ; ringzero (M7): lm_head = embed (tied) unless v4 gives an untied one
-    cmp     dword [r15 + HDR_VERSION], ASMBIN_VERSION_V4
-    jne     .lm_tied
+    mov     rax, [rbx + CTX_EMB_PTR]    ; ringzero (M7): lm_head = embed (tied) unless the header gives an untied one
     mov     rcx, [r15 + HDR_OFF_LM_HEAD]
     test    rcx, rcx
     jz      .lm_tied
@@ -377,13 +376,8 @@ model_init:
 .type_chk_lp:
     test    rcx, rcx
     jz      .type_chk_done
-    mov     eax, [rdx + DESC_QTYPES]    ; ringzero (M7): slot types only on the matrix slots 2..5, no type 3
-    test    eax, 0xFFFFF00F
-    jnz     .err_layer_type
-    mov     r8d, eax
-    shr     r8d, 1
-    and     r8d, eax
-    test    r8d, 0x555
+    mov     eax, [rdx + DESC_QTYPES]    ; ringzero (M7): weight type only on the matrix slots 2..5, 1 bit used (0 Q8_0, 1 Q4_0)
+    test    eax, 0xFFFFFAAF
     jnz     .err_layer_type
     mov     eax, [rdx + DESC_TYPE]
     cmp     eax, LAYER_TYPE_FULL_ATTN
@@ -1882,8 +1876,8 @@ gqa_attn_range:
 %ifdef QWEN35
 ; ----------------------------------------------------------------------------
 ; ringzero (M7): void desc_tag_q4(const desc *d /*rdi*/, u64 *slots /*rsi*/): set bit 0 of slot pointer i when its v4
-; type (DESC_QTYPES, 2 bits per slot) is Q4_0. The matmul kernels dispatch on that bit (tensors are 64-byte aligned);
-; v3 descriptors have 0 there, so nothing changes for them.
+; type (DESC_QTYPES, 2 bits per slot, 0 = Q8_0) is Q4_0. The matmul kernels dispatch on that bit (tensors are 64-byte aligned);
+; all-Q8_0 descriptors have 0 there, so nothing changes for them.
 ; ----------------------------------------------------------------------------
 desc_tag_q4:
     mov     eax, [rdi + DESC_QTYPES]
