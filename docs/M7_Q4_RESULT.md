@@ -149,3 +149,17 @@ of the largest usable run (it halves from 1024 MiB until it fits), so the 4B on 
   reference plus Q8 itself.
 - 9B: not built. Everything it needs except memory/boot is in this branch (Hv = 2 Hk, multi-shard, untied lm_head,
   >4 GiB module). See docs/FEASIBILITY-q4-qwen35-9b.md.
+
+## T133 in-OS gate (2026-12-03, Fedora, 8 vCPU KVM)
+
+The shipped 4B (`systemist-4b-q4_0mlp-v4.asmbin`, sha256 `c42e1422...`) converted with `tools/asmbin_v4_to_v3.py` to a
+copy (`systemist-4b-q4_0mlp-t133v3.asmbin`, sha256 `8a02edd5...`, 11 s; `--selftest` OK; original kept). The 2B ships Q8 only.
+
+| Gate | Result |
+|---|---|
+| cargo build + ISO (this branch, 4B q4 v3 and 2B q8) | PASS |
+| boot, q4test.rs | PASS: slot 4 K 2560 and slot 5 K 9216 bit-identical (`0x3f36828c`, `0x3f8cefbb`) |
+| lossless conversion | PASS: `/prefill 32` state on this branch with the v3 file = main with the original v4 file, `0x319bee4b6abda259 / 0x0e135b9d9ff0046d` |
+| `/gen 48` Canberra prompt | coherent; 4B decode 18.3-18.6 tok/s, prefill 79 tok/s |
+| Q8 v3 unchanged (base 2B q8) | PASS: SELFTEST PASS (golden 9419,1017,0), `/prefill 32` hash `0xe1e7c9dc942d4d1d / 0x20b67960b4a20e12` = main |
+| `q4_kld.py` 4B bf16, plan MLP Q4 | KLD mean 0.0269 (doc 0.0275), p99 0.195, top-1 92.7% (doc 92.7%), PPL 7.688 -> 7.808. The quant rule did not change; the small drift is the prose corpus (repo docs changed since M7) |
