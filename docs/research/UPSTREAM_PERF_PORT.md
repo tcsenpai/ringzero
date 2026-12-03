@@ -107,3 +107,24 @@ is one slow run). Under load the yielding caller is 38% faster in prompt and 33%
 | `docs/ARM_SPIKE.md` | threading paragraph updated |
 
 No CHANGELOG row: the OS itself is unchanged (the arm/ engine is a development harness, not shipped).
+
+## T136: attention head pairs (upstream llm.asm #90 / a656974), measured 2026-12-03
+
+`tp_gqa_attn_pair` (engine/transformer.asm, used by decode and prefill) reads the cached K and V once per pair of
+query heads that share a KV head. Before = merge base 64f308f, after = 9792a00, same models, Fedora (8 vCPU KVM,
+`-cpu host`, nice 10, host shared), BIOS boot, `tools/boottest.py`. Two interleaved rounds per build, each boot
+3 x `/prefill 32` (1915-token boot prefix, VNNI) and 3 x `/bench` (64-token decode): median of 6 samples, tok/s.
+2B = base Qwen3.5-2B q8 (`make iso MODEL=2b QUANT=q8`); 4B = shipped systemist 4B q4 MLP, the old v4 file (both
+builds are on main's loader, so they read v4; the T133 v3 form gives the same state hash).
+
+| Model | vCPU | Prefill before | after | | Decode before | after | |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2B q8 | 8 | 198.1 | 212.3 | +7.1% | 32.8 | 32.4 | -1.4% (noise; samples 31.4-34.2 both) |
+| 4B q4 | 8 | 70.0 | 74.4 | +6.3% | 18.1 | 19.6 | +8.6% |
+| 2B q8 | 16 (1 boot each) | 169.4 | 175.3 | +3.5% | 30.3 | 30.5 | +0.8% |
+
+Parity, all identical before and after: `/prefill` state hash for block 1 and block 32 (2B `0xe1e7c9dc942d4d1d /
+0x20b67960b4a20e12`, 4B `0x319bee4b6abda259 / 0x0e135b9d9ff0046d`); boot SELFTEST PASS (2B); `arm/ref/x86_logits`
+(1 thread, token by token) logits sha256 2B q8 512 positions `ba9bc24c...89ec32` (= the T79 reference) and 4B q4
+256 positions `19c57814...f6e0e9`. No 2B decode regression at 8 or 16 cores, so no core-count gate is needed on
+this evidence.
