@@ -196,6 +196,8 @@ model_init:
     jne     .err_bad_hdr
 %ifdef QWEN35
     mov     eax, [r15 + HDR_VERSION]    ; ringzero (M7): v3 only (upstream llm.asm's v4 = Qwen3 dense Q4 is not ours)
+    cmp     eax, 4
+    je      .err_old_v4                 ; legacy ringzero v4: callers print how to convert it
     cmp     eax, ASMBIN_VERSION_V3
     jne     .err_bad_hdr
     test    dword [r15 + HDR_FLAGS], HDR_FLAG_Q4_EMBED | HDR_FLAG_Q4K   ; upstream Q4 variants this kernel cannot run
@@ -627,6 +629,12 @@ model_init:
     mov     rax, -3
     jmp     .ret
 %ifdef QWEN35
+.err_old_v4:
+    mov     rdi, r15
+    mov     rsi, r14
+    call    sys_munmap
+    mov     rax, -6                     ; old v4 Q4 format (llm.rs prints the converter hint)
+    jmp     .ret
 .err_layer_type:
     mov     rdi, r15
     mov     rsi, r14

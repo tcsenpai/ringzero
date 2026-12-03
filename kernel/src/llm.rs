@@ -328,7 +328,11 @@ pub fn init(base: *const u8, size: u64) -> bool {
     unsafe { MODEL_HASH = crate::mstore::sample_hash(base, size) };
     let r = unsafe { model_init(base, size, CTX_LEN) };
     if r < 0 {
-        crate::klog!(b'E', "model: model_init failed ({})", r);
+        if r == -6 {
+            crate::klog!(b'E', "model: model file is the old v4 Q4 format: convert it with tools/asmbin_v4_to_v3.py");
+        } else {
+            crate::klog!(b'E', "model: model_init failed ({})", r);
+        }
         return false;
     }
     // batched prefill buffers now, before the snapshot pool takes the rest of the arena
