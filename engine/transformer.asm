@@ -104,6 +104,7 @@ global desc_tag_q4                      ; ringzero (M7)
 %endif
 %if FAST_Q8
 global gqa_attn_range
+global tp_gqa_attn_pair
 %endif
 
 ; Helper macro: align reg up to 64 bytes
@@ -1111,7 +1112,7 @@ transformer_forward:
     mov     eax, [rsp + 112]            ; att_scale float32 bits (lower 32 bits)
     or      rdx, rax
     mov     rcx, [rbx + CTX_N_HEADS]
-    call    tp_gqa_attn
+    call    tp_gqa_attn_pair
 %else
     ; Legacy layout: cache[l, pos, kv_h, head_dim]
     mov     rcx, [rsp + 0]              ; pos
@@ -1749,7 +1750,7 @@ gqa_attn_range:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 56                     ; 6 pushes(48) + 56 + ret(8) = 112 (16B aligned)
+    sub     rsp, 72                     ; 6 pushes(48) + 72 + ret(8) = 128 (16B aligned)
     ; [rsp + 0]  = layer_kv_base
     ; [rsp + 8]  = pos
     ; [rsp + 16] = att_scale (f32)
@@ -1757,6 +1758,7 @@ gqa_attn_range:
     ; [rsp + 24] = h1
     ; [rsp + 32] = kv_head_stride (max_seq * head_dim * KV elt bytes)
     ; [rsp + 40] = KV step per t (head_dim * KV elt bytes)
+    ; [rsp + 48] = head (pair items), [rsp + 56] / [rsp + 64] = scores of h + 1 / h
 
     mov     [rsp + 0], rdi
     mov     [rsp + 8], rsi
@@ -1778,6 +1780,8 @@ gqa_attn_range:
 .h_lp:
     cmp     r12, [rsp + 24]
     jae     .h_done
+    cmp     qword [rel ga_pair], 0
+    jne     .p_item
 
     ; kv_h = h / gqa_ratio; r13 = layer_kv_base + kv_h * kv_head_stride
     mov     eax, r12d
@@ -1868,14 +1872,200 @@ gqa_attn_range:
     inc     r12
     jmp     .h_lp
 
+    ; ringzero (port of upstream a656974): item r12 = query heads h = 2 * r12 and h + 1 of one KV head: one pass over
+    ; the cached K for both heads' scores and one over V for both outputs. Per head the operations and their order
+    ; are dot_f16/f32_avx2's, softmax_avx2's and saxpy_f16/f32_avx2's, so the result is bit-identical.
+.p_item:
+    lea     rax, [r12 + r12]
+    mov     [rsp + 48], rax
+    xor     edx, edx
+    div     dword [rsp + 20]            ; kv_h = h / gqa_ratio
+    imul    rax, [rsp + 32]
+    add     rax, [rsp + 0]
+    mov     r13, rax
+    mov     rax, [rsp + 48]
+    imul    rax, rbp
+    mov     r14, [rbx + CTX_BUF_Q]
+    add     r14, rax                    ; q of h
+    mov     r11, [rsp + 48]
+    imul    r11, [rbx + CTX_MAX_SEQ]
+    shl     r11, 2
+    add     r11, [rbx + CTX_BUF_ATT_SCR] ; scores of h
+    mov     [rsp + 64], r11
+    mov     rax, [rbx + CTX_MAX_SEQ]
+    lea     rax, [r11 + rax*4]
+    mov     [rsp + 56], rax             ; scores of h + 1
+    lea     r10, [r14 + rbp]            ; q of h + 1
+    mov     r15, [rbx + CTX_BUF_K_CACHE]
+    add     r15, r13
+    xor     ecx, ecx
+.p_sc:
+    cmp     rcx, [rsp + 8]
+    ja      .p_soft
+    vxorps  ymm0, ymm0, ymm0
+    vxorps  ymm1, ymm1, ymm1
+    vxorps  ymm2, ymm2, ymm2
+    vxorps  ymm3, ymm3, ymm3
+    vxorps  ymm4, ymm4, ymm4
+    vxorps  ymm5, ymm5, ymm5
+    vxorps  ymm6, ymm6, ymm6
+    vxorps  ymm7, ymm7, ymm7
+    xor     eax, eax                    ; q byte offset (f32)
+%ifdef KV_F16
+    xor     edx, edx                    ; K byte offset (f16)
+%endif
+.p_c:
+%ifdef KV_F16
+    vcvtph2ps ymm12, [r15 + rdx]
+    vcvtph2ps ymm13, [r15 + rdx + 16]
+    vcvtph2ps ymm14, [r15 + rdx + 32]
+    vcvtph2ps ymm15, [r15 + rdx + 48]
+    add     rdx, 64
+%else
+    vmovups ymm12, [r15 + rax]
+    vmovups ymm13, [r15 + rax + 32]
+    vmovups ymm14, [r15 + rax + 64]
+    vmovups ymm15, [r15 + rax + 96]
+%endif
+    vfmadd231ps ymm0, ymm12, [r14 + rax]
+    vfmadd231ps ymm1, ymm13, [r14 + rax + 32]
+    vfmadd231ps ymm2, ymm14, [r14 + rax + 64]
+    vfmadd231ps ymm3, ymm15, [r14 + rax + 96]
+    vfmadd231ps ymm4, ymm12, [r10 + rax]
+    vfmadd231ps ymm5, ymm13, [r10 + rax + 32]
+    vfmadd231ps ymm6, ymm14, [r10 + rax + 64]
+    vfmadd231ps ymm7, ymm15, [r10 + rax + 96]
+    add     rax, 128
+    cmp     rax, rbp
+    jb      .p_c
+    vaddps  ymm0, ymm0, ymm1
+    vaddps  ymm2, ymm2, ymm3
+    vaddps  ymm0, ymm0, ymm2
+    vextractf128 xmm1, ymm0, 1
+    vaddps  xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmulss  xmm0, xmm0, [rsp + 16]
+    vmovss  [r11 + rcx*4], xmm0
+    vaddps  ymm4, ymm4, ymm5
+    vaddps  ymm6, ymm6, ymm7
+    vaddps  ymm4, ymm4, ymm6
+    vextractf128 xmm5, ymm4, 1
+    vaddps  xmm4, xmm4, xmm5
+    vhaddps xmm4, xmm4, xmm4
+    vhaddps xmm4, xmm4, xmm4
+    vmulss  xmm4, xmm4, [rsp + 16]
+    mov     rdx, [rsp + 56]
+    vmovss  [rdx + rcx*4], xmm4
+    add     r15, [rsp + 40]             ; contiguous KV step
+    inc     rcx
+    jmp     .p_sc
+.p_soft:
+    mov     rdi, [rsp + 64]
+    mov     rsi, [rsp + 8]
+    inc     rsi
+    call    softmax_avx2
+    mov     rdi, [rsp + 56]
+    mov     rsi, [rsp + 8]
+    inc     rsi
+    call    softmax_avx2
+    mov     rax, [rsp + 48]
+    imul    rax, rbp
+    mov     r14, [rbx + CTX_BUF_ATT_OUT]
+    add     r14, rax                    ; out of h; out of h + 1 = r14 + rbp
+    mov     r11, [rsp + 64]
+    mov     r10, [rsp + 56]
+    add     r13, [rbx + CTX_BUF_V_CACHE]
+    xor     r8d, r8d                    ; column byte offset (f32 units of the outputs)
+.p_vc:
+    vxorps  ymm0, ymm0, ymm0
+    vxorps  ymm1, ymm1, ymm1
+    vxorps  ymm2, ymm2, ymm2
+    vxorps  ymm3, ymm3, ymm3
+    vxorps  ymm4, ymm4, ymm4
+    vxorps  ymm5, ymm5, ymm5
+    vxorps  ymm6, ymm6, ymm6
+    vxorps  ymm7, ymm7, ymm7
+%ifdef KV_F16
+    mov     r9, r8
+    shr     r9, 1
+    add     r9, r13
+%else
+    lea     r9, [r13 + r8]
+%endif
+    xor     ecx, ecx
+.p_vt:
+    vbroadcastss ymm8, [r11 + rcx*4]
+    vbroadcastss ymm9, [r10 + rcx*4]
+%ifdef KV_F16
+    vcvtph2ps ymm10, [r9]
+    vcvtph2ps ymm11, [r9 + 16]
+    vcvtph2ps ymm12, [r9 + 32]
+    vcvtph2ps ymm13, [r9 + 48]
+    vfmadd231ps ymm0, ymm8, ymm10
+    vfmadd231ps ymm1, ymm8, ymm11
+    vfmadd231ps ymm2, ymm8, ymm12
+    vfmadd231ps ymm3, ymm8, ymm13
+    vfmadd231ps ymm4, ymm9, ymm10
+    vfmadd231ps ymm5, ymm9, ymm11
+    vfmadd231ps ymm6, ymm9, ymm12
+    vfmadd231ps ymm7, ymm9, ymm13
+%else
+    vfmadd231ps ymm0, ymm8, [r9]
+    vfmadd231ps ymm1, ymm8, [r9 + 32]
+    vfmadd231ps ymm2, ymm8, [r9 + 64]
+    vfmadd231ps ymm3, ymm8, [r9 + 96]
+    vfmadd231ps ymm4, ymm9, [r9]
+    vfmadd231ps ymm5, ymm9, [r9 + 32]
+    vfmadd231ps ymm6, ymm9, [r9 + 64]
+    vfmadd231ps ymm7, ymm9, [r9 + 96]
+%endif
+    add     r9, [rsp + 40]              ; contiguous KV step
+    inc     rcx
+    cmp     rcx, [rsp + 8]
+    jbe     .p_vt
+    vmovups [r14 + r8], ymm0
+    vmovups [r14 + r8 + 32], ymm1
+    vmovups [r14 + r8 + 64], ymm2
+    vmovups [r14 + r8 + 96], ymm3
+    lea     rdx, [r14 + rbp]
+    vmovups [rdx + r8], ymm4
+    vmovups [rdx + r8 + 32], ymm5
+    vmovups [rdx + r8 + 64], ymm6
+    vmovups [rdx + r8 + 96], ymm7
+    add     r8, 128
+    cmp     r8, rbp
+    jb      .p_vc
+    inc     r12
+    jmp     .h_lp
+
 .h_done:
-    add     rsp, 56
+    add     rsp, 72
     pop     r15
     pop     r14
     pop     r13
     pop     r12
     pop     rbp
     pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; ringzero (port of upstream a656974): tp_gqa_attn with the same arguments. With an even gqa_ratio (bits 32.. of rdx)
+; the dispatched items are pairs of query heads of one KV head (ga_pair), so K and V are read once per pair.
+; ----------------------------------------------------------------------------
+tp_gqa_attn_pair:
+    mov     rax, rdx
+    shr     rax, 32
+    not     eax
+    and     eax, 1                      ; 1: even ratio, pairs
+    mov     [rel ga_pair], rax
+    jz      .single
+    shr     rcx, 1
+.single:
+    sub     rsp, 8                      ; entry rsp = 8 mod 16: align for the call
+    call    tp_gqa_attn
+    add     rsp, 8
+    mov     qword [rel ga_pair], 0
     ret
 %endif
 
@@ -1923,6 +2113,7 @@ t_one: dd 1.0
 section .bss
 alignb 64
 g_ctx: resb CTX_SIZE
+ga_pair: resq 1                        ; gqa_attn_range items are pairs of heads (set by tp_gqa_attn_pair)
 %ifdef QWEN35
 alignb 64
 g_dn_job: resq 8                  ; deltanet_layer -> deltanet_heads_range job parameters

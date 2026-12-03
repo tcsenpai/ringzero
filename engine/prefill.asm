@@ -51,7 +51,7 @@ extern rope_heads
 extern dot_f32_avx2
 extern tp_matmul_q8_0
 extern tp_matmul_q8_0_batch
-extern tp_gqa_attn
+extern tp_gqa_attn_pair
 extern tp_deltanet
 extern desc_tag_q4
 extern bmm_xq
@@ -619,7 +619,7 @@ transformer_prefill:
     mov     rsi, [rsp + L_POS]
     mov     rdx, [rsp + L_PACK]
     mov     rcx, [rbx + CTX_N_HEADS]
-    call    tp_gqa_attn
+    call    tp_gqa_attn_pair
     ; output gate: att *= sigmoid(gate), gate rows follow v
     cmp     qword [rbx + CTX_GATE_DIM], 0
     je      .fa_next
