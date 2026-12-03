@@ -10,6 +10,7 @@
 // M8: a shell run has the console as its terminal: stdin is typed lines (REPLs), /dev/tty is raw input (editors),
 // isatty() is true. Open files keep their fatfs handle. The agent's output is cut to TOK_CAP tokens. A kernel
 // heap running low stops the run instead of the kernel.
+use crate::agent::Outcome;
 use crate::log::SBuf;
 use crate::{console, fs, klog, println, shell, smp};
 use alloc::{format, string::String, vec, vec::Vec};
@@ -60,6 +61,8 @@ static mut NEXT_POLL: u64 = 0;
 static mut WHY: Why = Why::None;
 /// T131: the human said no to this agent run's first change (read by tool for the Declined outcome).
 static mut DENIED: bool = false;
+/// A run of an effects=none tool tried to change a file (tools.rs): refused with EACCES, no question asked.
+static mut NO_EFFECTS: bool = false;
 /// T132: the human said yes to a change in this agent turn (the turn gate in agent.rs, or a run's y/N): later
 /// agent runs of the turn change files without asking again. agent::ask clears it at the start of a turn.
 pub static mut TURN_YES: bool = false;
@@ -177,11 +180,12 @@ struct Host {
 
 /// T131 (issue #4): a program the agent runs asks y/N before its first change to the filesystem, once per run.
 #[derive(Clone, Copy, PartialEq)]
-enum Gate {
+pub(crate) enum Gate {
     Shell, // `!run` from the shell: the human typed the command, no question
     Ask,   // an agent run, nothing changed yet
     Yes,
     No,
+    Never, // a manifest tool with effects=none: any change fails with EACCES, nothing is asked
 }
 
 /// T131: does opening a file change it? Only a truncate or a create does. Opening for writing alone does not:
@@ -321,7 +325,19 @@ impl Host {
             self.gate = if yes { Gate::Yes } else { Gate::No };
             unsafe { (DENIED, TURN_YES) = (!yes, TURN_YES || yes) };
         }
-        if self.gate == Gate::No { Err(ACCES) } else { Ok(()) }
+        if self.gate == Gate::Never {
+            unsafe { NO_EFFECTS = true };
+        }
+        if matches!(self.gate, Gate::No | Gate::Never) { Err(ACCES) } else { Ok(()) }
+    }
+    /// path_op's gate for a directory change: `what` is b'm' (mkdir), b'd' (rmdir) or b'u' (unlink). T131: sqlite3's NAME.lock
+    /// directory made or removed is no change worth a question. A tool with effects=none may change no file, though:
+    /// Gate::Never refuses the lock directory too (EACCES, and the result says so).
+    fn may_change_dir(&mut self, what: u8, path: &str, desc: impl FnOnce() -> String) -> R {
+        if what != b'u' && lock_dir(path) && self.gate != Gate::Never {
+            return Ok(());
+        }
+        self.may_change(desc)
     }
     fn new_fd(&mut self, f: Fd) -> u32 {
         match self.fds.iter().skip(3).position(|f| f.is_none()) {
@@ -454,6 +470,19 @@ fn data_ro(p: &str) -> R {
     } else {
         Ok(())
     }
+}
+
+/// A rename moves a whole tree: renaming /var (or /var/lib) away, staging a copy with other contents and renaming
+/// it back would replace /var/lib/ringzero (its stores, the boot cache, the tool manifests) without naming a path
+/// under it. So a rename may not move the root or an ancestor of /var/lib/ringzero either.
+fn data_tree(p: &str) -> R {
+    data_ro(p)?;
+    let rel = fs::check(p).map_err(|_| INVAL)?;
+    let lib = "var/lib/ringzero";
+    if rel.is_empty() || (rel.len() < lib.len() && lib[..rel.len()].eq_ignore_ascii_case(rel) && lib.as_bytes()[rel.len()] == b'/') {
+        return Err(ACCES);
+    }
+    Ok(())
 }
 
 /// FAT mtime (fs.rs packing, local time from the RTC) -> ns since the epoch.
@@ -799,9 +828,7 @@ fn path_op(c: &mut C, fd: i32, pp: u32, pl: u32, what: u8) -> R {
             let parent = path.rsplit_once('/').map(|x| x.0).filter(|p| !p.is_empty()).unwrap_or("/");
             match fs::entry(parent).map_err(errno)? {
                 (true, ..) => {
-                    if !lock_dir(&path) {
-                        h.may_change(|| format!("create the directory {}", path))?;
-                    }
+                    h.may_change_dir(what, &path, || format!("create the directory {}", path))?;
                     fs::mkdir(&path).map(|_| ()).map_err(errno)
                 }
                 _ => Err(NOTDIR),
@@ -811,9 +838,7 @@ fn path_op(c: &mut C, fd: i32, pp: u32, pl: u32, what: u8) -> R {
         (b'u', Ok((true, ..))) => Err(ISDIR),
         (b'd' | b'u', Ok(_)) if path == "/" => Err(ACCES),
         (b'd' | b'u', Ok(_)) => {
-            if !(what == b'd' && lock_dir(&path)) {
-                h.may_change(|| format!("delete {}", path))?;
-            }
+            h.may_change_dir(what, &path, || format!("delete {}", path))?;
             fs::rm(&path, false).map_err(errno)
         }
         (_, Err(e)) => Err(errno(e)),
@@ -825,8 +850,8 @@ fn path_rename(c: &mut C, fd: i32, op: u32, ol: u32, fd2: i32, np: u32, nl: u32)
     let (m, h) = mh(c)?;
     let from = h.resolve(fd, guest_str(m, op, ol)?)?;
     let to = h.resolve(fd2, guest_str(m, np, nl)?)?;
-    data_ro(&from)?;
-    data_ro(&to)?;
+    data_tree(&from)?;
+    data_tree(&to)?;
     h.drop_handles(&from, None);
     h.drop_handles(&to, None);
     let src_dir = fs::entry(&from).map_err(errno)?.0;
@@ -1097,7 +1122,7 @@ pub fn split(s: &str) -> Result<(Vec<String>, Option<String>), &'static str> {
     Ok((words, stdin))
 }
 
-fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> Result<Run, String> {
+fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool, gate: Gate) -> Result<Run, String> {
     if unsafe { CAP } == 0 {
         return Err("the WASI runtime is off (no arena memory at boot)".into());
     }
@@ -1142,6 +1167,7 @@ fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> 
         DROPPED = 0;
         WHY = Why::None;
         DENIED = false;
+        NO_EFFECTS = false;
         DEADLINE = t0 + smp::us_to_tsc(budget_ms * 1000);
         NEXT_POLL = 0;
     }
@@ -1175,7 +1201,7 @@ fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> 
         line: Vec::new(),
         last_cr: false,
         prog: argv0.clone(),
-        gate: gate_for(capture),
+        gate,
     };
     let mut store = Store::new(&engine, host);
     store.limiter(|h| &mut h.limits);
@@ -1217,14 +1243,14 @@ fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> 
 }
 
 /// run() on the private stack (upy::on_stack), with the log line; capture is reset after.
-fn go(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> Result<Run, String> {
+fn go(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool, gate: Gate) -> Result<Run, String> {
     let mut r = Err(String::new());
     let mut ctx = SBuf::<160>::new();
     words.iter().for_each(|x| {
         let _ = write!(ctx, " {}", x);
     });
     let _ctx = crate::fault::Ctx::set(crate::fault::Slot::Run, format_args!("wasm{}", ctx.as_str()));
-    crate::upy::on_stack(&mut || r = run(words, stdin, budget_ms, capture));
+    crate::upy::on_stack(&mut || r = run(words, stdin, budget_ms, capture, gate));
     unsafe { CAPTURE = false };
     let mut l = SBuf::<300>::new();
     let _ = write!(l, "wasm {}: ", words[0]);
@@ -1245,7 +1271,7 @@ pub fn shell_cmd(arg: &str) {
         Ok(x) => x,
         Err(e) => return println!("[wasm] {}", e),
     };
-    match go(&words, stdin.as_deref(), SHELL_MS, false) {
+    match go(&words, stdin.as_deref(), SHELL_MS, false, gate_for(false)) {
         Ok(r) => {
             let mut o = SBuf::<320>::new();
             r.status(&mut o, SHELL_MS);
@@ -1271,14 +1297,30 @@ pub fn tool<const N: usize>(path: &str, args: &str, o: &mut SBuf<N>) -> bool {
             w.remove(0);
         }
         w.insert(0, String::from(path));
-        go(&w, stdin.as_deref(), TOOL_MS, true)
+        go(&w, stdin.as_deref(), TOOL_MS, true, gate_for(true))
     });
+    report(r, o) == Outcome::Declined
+}
+
+/// A manifest tool (tools.rs): the program and its arguments as words, with nothing to split or quote, and the
+/// same result as run_wasm. `gate` is what the tool's effects= allows (Never, Ask or Yes). The outcome: Failed when the
+/// module did not start (too big, not wasm, link or instantiate error), Declined when the human said no to its first
+/// change, Ran otherwise.
+pub(crate) fn tool_argv<const N: usize>(words: &[String], gate: Gate, o: &mut SBuf<N>) -> Outcome {
+    report(go(words, None, TOOL_MS, true, gate), o)
+}
+
+/// The tool result of a run: the output the model's budget keeps, and its T130 outcome.
+fn report<const N: usize>(r: Result<Run, String>, o: &mut SBuf<N>) -> Outcome {
     match r {
         Ok(r) => {
             // T131: the human's no first, so the model (and a reader of "[tool] -> ...") sees it before the output
             if unsafe { DENIED } {
                 let _ = write!(o, "NOT ALLOWED: the user answered no, so the program was not allowed to change files. Nothing was \
                     changed. Do not run it again; tell the user it was not done. The program's output:\n");
+            } else if unsafe { NO_EFFECTS } {
+                let _ = write!(o, "NOT ALLOWED: this tool declared effects=none, so the program may not change files; it tried to. \
+                    Nothing was changed. Do not run it again; tell the user this tool cannot change files. The program's output:\n");
             }
             let out = unsafe { &*core::ptr::addr_of!(OUT) };
             let all = out.as_str().trim_end().as_bytes();
@@ -1301,13 +1343,13 @@ pub fn tool<const N: usize>(path: &str, args: &str, o: &mut SBuf<N>) -> bool {
                 }
             };
             o.push(b"]");
-            return unsafe { DENIED };
+            return if unsafe { DENIED } { Outcome::Declined } else { Outcome::Ran };
         }
         Err(e) => {
             let _ = write!(o, "error: {}", e);
         }
     }
-    false
+    Outcome::Failed
 }
 
 /// M8: how many bytes of `b` fit in TOK_CAP tokens of the loaded model's tokenizer (all of it when they fit),
@@ -1352,7 +1394,22 @@ pub fn gate_selftest() -> bool {
         gate,
     };
     let may = |g| host(g).may_change(|| String::from("change /shop.db"));
-    gate_for(true) == Gate::Ask && gate_for(false) == Gate::Shell
+    // effects=none: a change fails with EACCES without a question, and the run is marked
+    let never = unsafe { NO_EFFECTS = false; may(Gate::Never) == Err(ACCES) && NO_EFFECTS };
+    unsafe { NO_EFFECTS = false };
+    // path_op's decisions through may_change_dir (the function path_op calls): a lock directory made or removed asks nothing
+    // under Ask, Yes and No, and is refused (and marked) under Never; a plain directory, and an unlink of a lock, are not exempt
+    let lock = |g, what, p: &str| {
+        unsafe { NO_EFFECTS = false };
+        let r = host(g).may_change_dir(what, p, || String::from("x"));
+        (r, unsafe { NO_EFFECTS })
+    };
+    let locks = [Gate::Ask, Gate::Yes, Gate::No].iter().all(|&g| lock(g, b'm', "/n/job.lock") == (Ok(()), false) && lock(g, b'd', "/n/job.LOCK") == (Ok(()), false))
+        && lock(Gate::Never, b'm', "/n/job.lock") == (Err(ACCES), true) && lock(Gate::Never, b'd', "/n/job.lock") == (Err(ACCES), true)
+        && lock(Gate::Never, b'u', "/n/job.lock") == (Err(ACCES), true) && lock(Gate::No, b'u', "/n/job.lock") == (Err(ACCES), false)
+        && lock(Gate::Never, b'm', "/n/job") == (Err(ACCES), true) && lock(Gate::Yes, b'd', "/n/job") == (Ok(()), false);
+    unsafe { NO_EFFECTS = false };
+    never && locks && gate_for(true) == Gate::Ask && gate_for(false) == Gate::Shell
         && !open_changes(false, false) && open_changes(true, false) && open_changes(false, true)
         && lock_dir("/shop.db.lock") && lock_dir("/a.LOCK") && !lock_dir("/shop.db") && !lock_dir(".lock") && !lock_dir("/caffè")
         && may(Gate::Shell).is_ok() && may(Gate::Yes).is_ok() && may(Gate::No) == Err(ACCES)
@@ -1370,4 +1427,7 @@ pub fn selftest() -> bool {
         && split("a 'b").is_err()
         && split("a \"b").is_err()
         && split("a <").is_err()
+        // renames: not the data tree, its ancestors or the root; neighbours and the rest of the disk are free
+        && ["/var/lib/ringzero/tools/x.tool", "/var/lib/ringzero", "/var/lib", "/VAR", "/var", "/"].iter().all(|p| data_tree(p).is_err())
+        && ["/var/lib/other", "/var/libx", "/notes/a.txt", "/varx"].iter().all(|p| data_tree(p).is_ok())
 }

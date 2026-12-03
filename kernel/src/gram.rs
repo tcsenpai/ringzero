@@ -1,5 +1,5 @@
 // Constrained decoding for tool calls (M4.7a). Once the model has emitted <tool_call>, every next token
-// must keep the call valid against the tool schemas (agent::SPECS) in the native Qwen3.5 format
+// must keep the call valid against the tool schemas (agent::specs(): the built-in tools and the manifest tools) in the native Qwen3.5 format
 //   <tool_call>\n<function=NAME>\n<parameter=KEY>\nVALUE\n</parameter>\n...</function>\n</tool_call>
 // : a known tool name, its parameter names (each at most once), enum values, integers, every required
 // parameter before </function>, then </tool_call>. Free string values stay free, except that they cannot
@@ -18,7 +18,7 @@
 // Vocab trie: token ids sorted by their bytes plus each one's common-prefix length with the previous
 // one (an implicit trie, 5 bytes per token, built once at boot). The walk keeps the automaton state per
 // depth, starts every token at its shared prefix and skips every token under a rejected prefix.
-use crate::agent::{Ty, AGENT_KEYS, SPECS};
+use crate::agent::{specs, Ty, AGENT_KEYS};
 use crate::engine::ctx;
 use crate::log::SBuf;
 use crate::{llm, println, smp};
@@ -78,7 +78,7 @@ fn is_ws(b: u8) -> bool {
 
 impl G {
     fn params(&self) -> &'static [(&'static str, Ty, bool)] {
-        SPECS[self.tool as usize].1
+        specs()[self.tool as usize].1
     }
     fn space(&mut self) -> bool {
         self.ws += 1;
@@ -117,15 +117,15 @@ impl G {
                 let (tool, used) = (self.tool, self.used);
                 let cand = |j: usize| -> Option<&'static str> {
                     if key {
-                        let p = SPECS[tool as usize].1;
+                        let p = specs()[tool as usize].1;
                         (j < p.len() && used & 1 << j == 0).then(|| p[j].0)
                     } else {
-                        SPECS.get(j).map(|s| s.0)
+                        specs().get(j).map(|s| s.0)
                     }
                 };
                 let w = &self.buf[..self.n as usize];
                 if b == b'>' {
-                    let Some(j) = (0..SPECS.len()).find(|&j| cand(j).is_some_and(|c| c.as_bytes() == w)) else { return false };
+                    let Some(j) = (0..specs().len()).find(|&j| cand(j).is_some_and(|c| c.as_bytes() == w)) else { return false };
                     if !key {
                         self.tool = j as u8;
                         self.to(St::Tag);
@@ -135,7 +135,8 @@ impl G {
                     self.used |= 1 << j;
                     let p = self.params();
                     self.to(match p[j].1 {
-                        Ty::Int => St::Int,
+                        // a decimal number (manifest tools) is an Int that also takes one '.' after a digit
+                        Ty::Int | Ty::Num => St::Int,
                         Ty::Str(a) if !a.is_empty() => St::Enum,
                         Ty::Str(_) => St::Free,
                         Ty::Path => St::Path,
@@ -149,7 +150,7 @@ impl G {
                     return false;
                 }
                 let w = &self.buf[..self.n as usize];
-                (0..SPECS.len()).any(|j| cand(j).is_some_and(|c| c.as_bytes().starts_with(w)))
+                (0..specs().len()).any(|j| cand(j).is_some_and(|c| c.as_bytes().starts_with(w)))
             }
             St::Tag => {
                 if self.n == 0 && is_ws(b) {
@@ -214,6 +215,7 @@ impl G {
                             None => false,
                         },
                         Ty::Int => w != &b"-"[..],
+                        Ty::Num => w.last().is_some_and(u8::is_ascii_digit), // not "-", not "12."
                         _ => crate::shell::agent_value(AGENT_KEYS[self.sel as usize], w, true),
                     };
                     if !ok {
@@ -223,7 +225,10 @@ impl G {
                     return self.step(b);
                 }
                 if self.st == St::Int {
-                    return (b.is_ascii_digit() || (b == b'-' && self.n == 0)) && self.n < 18 && self.push(b);
+                    let w = &self.buf[..self.n as usize];
+                    let dot = b == b'.' && matches!(self.params()[self.key as usize].1, Ty::Num)
+                        && w.last().is_some_and(u8::is_ascii_digit) && !w.contains(&b'.');
+                    return (b.is_ascii_digit() || (b == b'-' && self.n == 0) || dot) && self.n < 18 && self.push(b);
                 }
                 if self.st == St::Val {
                     return self.push(b) && crate::shell::agent_value(AGENT_KEYS[self.sel as usize], &self.buf[..self.n as usize], false);
@@ -499,7 +504,7 @@ fn choice(x: &G, b: u8) -> Option<Kind> {
     }
     let w = &x.buf[..x.n as usize];
     match x.st {
-        St::Name => (SPECS.iter().filter(|s| s.0.as_bytes().starts_with(w)).count() > 1).then_some(Kind::Name),
+        St::Name => (specs().iter().filter(|s| s.0.as_bytes().starts_with(w)).count() > 1).then_some(Kind::Name),
         St::Key => {
             let p = x.params();
             let (mut k, mut opt) = (0, false);
@@ -559,7 +564,7 @@ fn open(x: &G) -> u32 {
     let w = &x.buf[..x.n as usize];
     let bits = |it: &mut dyn Iterator<Item = (usize, bool)>| it.fold(0u32, |m, (j, ok)| if ok { m | 1 << j } else { m });
     match x.st {
-        St::Name => bits(&mut SPECS.iter().enumerate().map(|(j, s)| (j, s.0.as_bytes().starts_with(w)))),
+        St::Name => bits(&mut specs().iter().enumerate().map(|(j, s)| (j, s.0.as_bytes().starts_with(w)))),
         St::Key => bits(&mut x.params().iter().enumerate().map(|(j, p)| (j, x.used & 1 << j == 0 && p.0.as_bytes().starts_with(w)))),
         St::Enum => match x.params()[x.key as usize].1 {
             Ty::Str(a) => bits(&mut a.iter().enumerate().map(|(j, v)| (j, v.as_bytes().starts_with(w)))),
@@ -601,7 +606,7 @@ fn outcome(g: &G, t: usize) -> Option<u64> {
                 for j in 0..32 {
                     if m & 1 << j != 0 {
                         let name = match st0 {
-                            St::Name => SPECS[j].0,
+                            St::Name => specs()[j].0,
                             St::Key => x.params()[j].0,
                             _ => match x.params()[x.key as usize].1 { Ty::Str(a) => a[j], _ => "" },
                         };
@@ -767,7 +772,7 @@ fn canon(g: &G, o: &mut SBuf<48>) -> Next {
         }
         St::Name | St::Key => {
             let c = if g.st == St::Name {
-                unique(w, SPECS.iter().map(|s| s.0))
+                unique(w, specs().iter().map(|s| s.0))
             } else {
                 unique(w, g.params().iter().enumerate().filter(|(j, _)| g.used & 1 << j == 0).map(|(_, x)| x.0))
             };

@@ -8,7 +8,7 @@ use core::fmt::Write;
 use core::sync::atomic::Ordering::Relaxed;
 
 /// Every entry under /proc; a trailing '/' is a directory.
-const ENTRIES: [&str; 11] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "bus/", "bus/pci/", "bus/pci/devices"];
+const ENTRIES: [&str; 12] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "tools", "bus/", "bus/pci/", "bus/pci/devices"];
 
 /// (is_dir, size) of a path inside /proc ("" = /proc), or None if it does not exist.
 pub fn entry(r: &str) -> Option<(bool, u64)> {
@@ -48,6 +48,7 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
         }
         "devices" => devices(&mut o),
         "judge" => crate::judge::proc(&mut o), // T109: the goal judge's switch and its last verdicts
+        "tools" => crate::tools::proc(&mut o), // the manifest tools loaded at boot and the manifests skipped
         "bus/pci/devices" => pci(&mut o),
         _ => return None,
     }

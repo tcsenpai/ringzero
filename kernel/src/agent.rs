@@ -51,8 +51,11 @@ const TOOLS: [&str; 18] = [
     r#"{"type": "function", "function": {"name": "run_wasm", "description": "Run a program on a file and return what it prints: coreutils (sort, head, wc, cp, ...), rg, jq, sqlite3, lua, qjs, python3 (only a .py file). Commands look like: wc -l /a.txt, jq .name /a.json, sqlite3 /a.db \"select 1;\", lua /a.lua, python3 /a.py. Python code without a file goes to run_code. To list a directory or read a file use ls or cat, not a program.", "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "the program, like lua"}, "args": {"type": "string", "description": "the rest of the command line"}}, "required": ["path"]}}}"#,
 ];
 
+#[derive(Clone, Copy)]
 pub(crate) enum Ty {
     Int,
+    /// a decimal number, -?digits[.digits] (manifest tools, tools.rs)
+    Num,
     Str(&'static [&'static str]), // allowed values, empty = any
     /// T98: an absolute path (the grammar makes it start with '/'; fs::check reports the other errors)
     Path,
@@ -65,8 +68,17 @@ pub(crate) enum Ty {
 pub(crate) const AGENT_KEYS: [&str; 3] = ["temperature", "cores", "keyboard"];
 // END generated (agent keys)
 
+/// A tool's name and its parameters (name, type, required).
+pub(crate) type Spec = (&'static str, &'static [(&'static str, Ty, bool)]);
+
+/// Every tool the model can call: BUILTIN_SPECS, then the manifest tools of /var/lib/ringzero/tools (tools.rs),
+/// fixed at boot before the grammar and the prompt are built.
+pub(crate) fn specs() -> &'static [Spec] {
+    crate::tools::specs()
+}
+
 // (name, params (name, type, required)), same order and content as TOOLS
-pub(crate) const SPECS: [(&str, &[(&str, Ty, bool)]); 18] = [
+pub(crate) static BUILTIN_SPECS: [Spec; 18] = [
     ("meminfo", &[]),
     ("cpuinfo", &[]),
     ("list_cores", &[]),
@@ -339,13 +351,37 @@ fn build_prefix() -> usize {
     let t = text();
     t.clear();
     t.push(TEMPLATE_TOOLS_HEAD.as_bytes());
-    for j in TOOLS {
+    for j in TOOLS.iter().copied().chain(crate::tools::json()) {
         t.push(b"\n");
         t.push(j.as_bytes());
     }
     t.push(TEMPLATE_TOOLS_TAIL.as_bytes());
     let _ = write!(t, "\n\n{}<|im_end|>\n", SYSTEM);
+    if t.n == t.b.len() {
+        // SBuf::push cuts silently; tools::load keeps the manifest lines within MANIFEST_ROOM, so this is a bug
+        klog!(b'E', "agent: the boot prefix filled its {} byte buffer and was cut", t.b.len());
+    }
     llm::encode(&t.b[..t.n], toks())
+}
+
+/// Bytes of the boot prefix text without the manifest tools' lines (tools::load checks its budget against it).
+pub(crate) fn prefix_base_len() -> usize {
+    TEMPLATE_TOOLS_HEAD.len() + TOOLS.iter().map(|j| j.len() + 1).sum::<usize>() + TEMPLATE_TOOLS_TAIL.len()
+        + SYSTEM.len() + "\n\n<|im_end|>\n".len()
+}
+
+/// Room in the 32 KiB prefix buffer for the manifest tools' JSON lines. Half of what is left after the built-in
+/// prefix: the other half stays for the compaction summary and the turns that build on the same buffer.
+pub(crate) fn manifest_room() -> usize {
+    (32768usize.saturating_sub(prefix_base_len())) / 2
+}
+
+/// A number value: -?digits[.digits], the form the grammar writes (f64 parsing alone also takes ".5", "5." and "1e3").
+pub(crate) fn num_form(v: &str) -> bool {
+    let d = v.strip_prefix('-').unwrap_or(v);
+    let (int, frac) = d.split_once('.').map_or((d, None), |(a, b)| (a, Some(b)));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    digits(int) && frac.is_none_or(digits) && v.parse::<f64>().is_ok()
 }
 
 /// Boot snapshot cache: the prefilled prefix state on the disk (snap.rs), keyed by model, prefix and engine.
@@ -357,7 +393,8 @@ pub fn init() {
     let n = build_prefix();
     let ids = unsafe { core::slice::from_raw_parts(toks().as_ptr() as *const u8, (n - 2) * 4) };
     let h = toks()[..n].iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100_0000_01b3));
-    klog!(b'I', "agent: system prompt + {} tools = {} tokens (fnv {:#x})", TOOLS.len(), n, h);
+    klog!(b'I', "agent: system prompt + {} tools ({} from manifests) = {} tokens (fnv {:#x})", TOOLS.len() + crate::tools::count(),
+        crate::tools::count(), n, h);
     use crate::mstore::fnv;
     let geo = [unsafe { crate::engine::kv_elt_bytes }, llm::ctx_max_seq(), llm::CTX_LEN];
     let key = geo.iter().fold(fnv(fnv(fnv(crate::mstore::FNV0, ids), &unsafe { llm::MODEL_HASH }.to_le_bytes()),
@@ -454,13 +491,13 @@ fn parse(s: &str) -> Option<Result<Call<'_>, &'static str>> {
     Some(Ok(c))
 }
 
-/// Check a call against SPECS. Ok(spec index) or an error for the model.
+/// Check a call against specs(). Ok(spec index) or an error for the model.
 fn validate<const N: usize>(c: &Call, err: &mut SBuf<N>) -> Option<usize> {
-    let Some(i) = SPECS.iter().position(|(n, _)| *n == c.name) else {
+    let Some(i) = specs().iter().position(|(n, _)| *n == c.name) else {
         let _ = write!(err, "error: unknown tool '{}'", c.name);
         return None;
     };
-    let params = SPECS[i].1;
+    let params = specs()[i].1;
     for (k, v) in &c.args[..c.n] {
         let Some((_, ty, _)) = params.iter().find(|(p, _, _)| p == k) else {
             let _ = write!(err, "error: {} has no parameter '{}'", c.name, k);
@@ -468,6 +505,7 @@ fn validate<const N: usize>(c: &Call, err: &mut SBuf<N>) -> Option<usize> {
         };
         let bad = match ty {
             Ty::Int => v.parse::<i64>().is_err(),
+            Ty::Num => !num_form(v),
             Ty::Str(allowed) => !allowed.is_empty() && !allowed.contains(v),
             Ty::Path | Ty::Setting => false, // fs::check and set_setting give the clearer error
         };
@@ -604,7 +642,16 @@ fn exec<const N: usize>(c: &Call, o: &mut SBuf<N>) -> Outcome {
             }
             let _ = write!(fx, "{}set_setting {}={}", if fx.n > 0 { ", " } else { "" }, k, v);
         }
-        _ => return Outcome::Refused,
+        // manifest tools (tools.rs): the program runs in the WASI sandbox with the call's values as its arguments
+        // /undo's list gets every call whose program ran (exit 0 or not: it may have changed files before failing),
+        // never a refused, failed or declined one. The outcome comes from tools::exec, not from the program's output.
+        name => {
+            let out = crate::tools::exec(name, &c.args[..c.n], o);
+            if out == Outcome::Ran && crate::tools::effects(name).is_some_and(|e| e != crate::tools::Effects::None) {
+                let _ = write!(fx, "{}{}", if fx.n > 0 { ", " } else { "" }, name);
+            }
+            return out;
+        }
     }
     Outcome::Ran
 }
@@ -614,10 +661,15 @@ fn fs_tool<const N: usize>(c: &Call, o: &mut SBuf<N>, fx: &mut SBuf<160>) -> Res
     use crate::{fidx, fs};
     let p = fs::canon(arg(c, "path").unwrap_or(""))?;
     // T55: ringzero's own data changes only through remember and forget
-    let lib = "/var/lib/ringzero";
-    if matches!(c.name, "write_file" | "mkdir" | "rm") && p.len() >= lib.len() && p[..lib.len()].eq_ignore_ascii_case(lib)
-        && matches!(p.as_bytes().get(lib.len()), None | Some(b'/')) {
-        return Err("permission denied: ringzero's own data (use remember and forget)");
+    let under = |dir: &str| p.len() >= dir.len() && p[..dir.len()].eq_ignore_ascii_case(dir)
+        && matches!(p.as_bytes().get(dir.len()), None | Some(b'/'));
+    if matches!(c.name, "write_file" | "mkdir" | "rm") && under("/var/lib/ringzero") {
+        // the tool manifests (tools.rs) get their own text: the remember/forget hint sent the model into forget loops
+        return Err(if under(crate::tools::DIR) {
+            "permission denied: tool manifests are installed by the user, not by the agent. Tell the user; do not try again"
+        } else {
+            "permission denied: ringzero's own data (use remember and forget)"
+        });
     }
     let mut note = |what: &str| {
         let _ = write!(fx, "{}{} {}", if fx.n > 0 { ", " } else { "" }, what, p);
@@ -781,7 +833,7 @@ pub fn turn_selftest() -> bool {
 }
 
 /// Tool result after the human answers no to a y/N (F7: the 4B said "Ho creato il file" after a softer wording).
-const DECLINED: &str = "NOT RUN: the user declined this call. Nothing was changed. Do not call it again; tell the user it was not done.";
+pub(crate) const DECLINED: &str = "NOT RUN: the user declined this call. Nothing was changed. Do not call it again; tell the user it was not done.";
 
 /// Tools that change the machine (M4.7a steered calls, T28 low-confidence calls).
 const FX: [&str; 10] = ["set_setting", "remember", "forget", "write_file", "mkdir", "rm", "poweroff", "reboot", "run_code", "run_wasm"];
@@ -790,6 +842,17 @@ const ASKS: [&str; 4] = ["rm", "poweroff", "reboot", "forget"];
 /// Of FX, the ones a Low band call asks y/N for (T54, user 2026-11-27: run_code and run_wasm asked on 7 of 8 calls
 /// in a manual test, their names split the margin; below the line they now run with the notice like read-only tools).
 const ASK_LOW: [&str; 4] = ["write_file", "mkdir", "set_setting", "remember"];
+
+// The same lists with the manifest tools (tools.rs) placed by their effects= line: none is a read-only tool (its
+// program may not change files), writes changes files (the program's T131 gate asks at its first change, so a
+// low-confidence call has no second question: ASK_LOW holds the built-in tools only), asks is like rm (it asks y/N itself).
+fn fx(name: &str) -> bool {
+    use crate::tools::Effects;
+    FX.contains(&name) || crate::tools::effects(name).is_some_and(|e| e != Effects::None)
+}
+fn asks(name: &str) -> bool {
+    ASKS.contains(&name) || crate::tools::effects(name) == Some(crate::tools::Effects::Asks)
+}
 
 /// T28 bands of a call's smallest decision margin (gram.rs, docs/T28_RESULT.md): at or above CONF_HI run, from
 /// CONF_LO run and log, below CONF_LO ask first (ASK_LOW) or run with a notice (the other tools). Beta default (user,
@@ -831,7 +894,7 @@ fn conf_line(name: &str) -> Option<Band> {
     let act = match band {
         Band::High => "run",
         Band::Mid => "run (middle band, logged)",
-        Band::Low if ASKS.contains(&name) => "ask (the tool asks y/N itself)",
+        Band::Low if asks(name) => "ask (the tool asks y/N itself)",
         Band::Low if !ASK_LOW.contains(&name) => "run (low-confidence notice: check the result)",
         Band::Low => "ask y/N",
     };
@@ -1015,7 +1078,7 @@ pub fn ask(q: &str) {
                 } else if validate(&c, res).is_some() {
                     let mut out = Outcome::Refused;
                     // M4.7a: a value the grammar had to choose is a guess; tools that change the machine do not run it
-                    if crate::gram::last_steered() && FX.contains(&c.name) {
+                    if crate::gram::last_steered() && fx(c.name) {
                         let _ = write!(res, "error: not run: a tool name, parameter or value was not in the schema and the kernel had to replace it. Call {} again with values from its schema, or answer without the tool", c.name);
                     } else {
                         // T132: the turn gate's question replaces the [confidence] one (one question, not two)
@@ -1027,13 +1090,13 @@ pub fn ask(q: &str) {
                         let q = match &gq {
                             Some(g) => Some(g.as_str()),
                             None if low => Some("\n[confidence] the agent is not sure about this call. Run it?"),
-                            None if declined && FX.contains(&c.name) => Some("\n[agent] you declined a call in this turn; the agent calls a tool again. Run it?"),
+                            None if declined && fx(c.name) => Some("\n[agent] you declined a call in this turn; the agent calls a tool again. Run it?"),
                             None => None,
                         };
-                        if let (Some(t), None, true) = (&turn.taint, turn.gate, ASKS.contains(&c.name) && FX.contains(&c.name)) {
+                        if let (Some(t), None, true) = (&turn.taint, turn.gate, asks(c.name) && fx(c.name)) {
                             println!("\n[agent] note: the agent {} in this turn.", t); // the reason before rm's or forget's own question
                         }
-                        let yes = q.filter(|_| !ASKS.contains(&c.name)).map(shell::confirm);
+                        let yes = q.filter(|_| !asks(c.name)).map(shell::confirm);
                         if gq.is_some() {
                             turn.gate = yes;
                         }
