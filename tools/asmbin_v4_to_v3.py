@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Rewrite a legacy ringzero .asmbin v4 (256-byte header, Q4_0 slot types 1 = Q8_0 / 2 = Q4_0, llama.cpp nibble order)
-in place to the current v3 + HDR_FLAG_Q4_LAYERS form (slot types 0 = Q8_0 / 1 = Q4_0, upstream llm.asm nibble order).
-Header, layer table and the nibble bytes of Q4_0 tensors only: a byte permutation, no requantization, scales untouched.
-Idempotent: a v3 file is left alone. Restartable: Q4 layers repacked so far are counted in header u32 224 (reserved,
+in place to the current v3 + flags2 HDR3_F2_EXT_QUANT form (slot types 0 = Q8_0 / 1 = Q4_0, upstream llm.asm nibble
+order). Header, layer table and the nibble bytes of Q4_0 tensors only: a byte permutation, no requantization, scales untouched.
+A v3 file that still carries the earlier marker (flags bit value 8) gets the header bit moved to flags2, nothing else.
+Idempotent: a current v3 file is left alone. Restartable: Q4 layers repacked so far are counted in header u32 224 (reserved,
 cleared at the end). `--selftest` builds synthetic files and checks them against the exporter's own packing."""
 import os, struct, sys, tempfile
 import numpy as np
 
-FLAG_Q4_LAYERS, DESC_STRIDE = 8, 136
-OFF_FLAGS, OFF_NLAYERS, OFF_LAYER_TABLE, OFF_PROGRESS = 60, 16, 128, 224
-FLAG2_ATTN_OUT_GATE = 1
+OLD_FLAG_Q4_LAYERS, DESC_STRIDE = 8, 136
+OFF_FLAGS, OFF_NLAYERS, OFF_LAYER_TABLE, OFF_FLAGS2, OFF_PROGRESS = 60, 16, 128, 168, 224
+FLAG2_ATTN_OUT_GATE, FLAG2_EXT_QUANT = 1, 4
 
 
 def slot_shapes(h: bytes, ltype: int) -> dict:
@@ -41,7 +42,14 @@ def convert(path: str, _stop_after=None) -> str:
         assert h[:4] == b"ASML", "not an .asmbin"
         ver, = struct.unpack_from("<I", h, 4)
         if ver == 3:
-            return "already v3"
+            flags, = struct.unpack_from("<I", h, OFF_FLAGS)
+            if not flags & OLD_FLAG_Q4_LAYERS:
+                return "already v3"
+            flags2, = struct.unpack_from("<I", h, OFF_FLAGS2)
+            struct.pack_into("<I", h, OFF_FLAGS, flags & ~OLD_FLAG_Q4_LAYERS)
+            struct.pack_into("<I", h, OFF_FLAGS2, flags2 | FLAG2_EXT_QUANT)
+            f.seek(0); f.write(h)
+            return "v3 Q4 marker moved to flags2"
         assert ver == 4, f"unsupported version {ver}"
         n, = struct.unpack_from("<I", h, OFF_NLAYERS)
         tab, = struct.unpack_from("<Q", h, OFF_LAYER_TABLE)
@@ -70,8 +78,8 @@ def convert(path: str, _stop_after=None) -> str:
                 f.seek(OFF_PROGRESS); f.write(struct.pack("<I", i + 1)); f.flush(); os.fsync(f.fileno())
             if _stop_after is not None and i + 1 == _stop_after:
                 return "interrupted"
-        flags, = struct.unpack_from("<I", h, OFF_FLAGS)
-        struct.pack_into("<I", h, OFF_FLAGS, flags | (FLAG_Q4_LAYERS if any_q4 else 0))
+        flags2, = struct.unpack_from("<I", h, OFF_FLAGS2)
+        struct.pack_into("<I", h, OFF_FLAGS2, flags2 | (FLAG2_EXT_QUANT if any_q4 else 0))
         struct.pack_into("<I", h, 4, 3)
         struct.pack_into("<I", h, OFF_PROGRESS, 0)
         f.seek(tab); f.write(descs)  # table first, header last: an interrupted run still reads as v4 and can be rerun
@@ -123,7 +131,7 @@ def selftest():
         qn = sum((t == 2) << (2 * s) for s, t in zip((2, 3, 4, 5), types))
         d_old.append(struct.pack("<II16Q", ltype, qo, *offs)); d_new.append(struct.pack("<II16Q", ltype, qn, *offs))
     h3 = bytearray(h)
-    struct.pack_into("<I", h3, 4, 3); struct.pack_into("<I", h3, OFF_FLAGS, 1 | 2 | 4 | FLAG_Q4_LAYERS)
+    struct.pack_into("<I", h3, 4, 3); struct.pack_into("<I", h3, OFF_FLAGS2, FLAG2_ATTN_OUT_GATE | FLAG2_EXT_QUANT)
     v4 = bytes(h) + b"".join(d_old) + bytes(src)
     v3 = bytes(h3) + b"".join(d_new) + bytes(exp)
     assert v4 != v3
@@ -143,6 +151,13 @@ def selftest():
         open(p, "wb").write(bytes(h) + d2)
         assert convert(p) == "v4 -> v3 (Q8_0 only)"
         assert struct.unpack_from("<I", open(p, "rb").read(), OFF_FLAGS)[0] == 7
+        assert struct.unpack_from("<I", open(p, "rb").read(), OFF_FLAGS2)[0] == FLAG2_ATTN_OUT_GATE
+        # v3 with the earlier marker (flags 8, flags2 without EXT_QUANT): header bit moves, rest untouched; rerun is a no-op
+        old3 = bytearray(v3)
+        struct.pack_into("<I", old3, OFF_FLAGS, 1 | 2 | 4 | OLD_FLAG_Q4_LAYERS); struct.pack_into("<I", old3, OFF_FLAGS2, FLAG2_ATTN_OUT_GATE)
+        open(p, "wb").write(old3)
+        assert convert(p) == "v3 Q4 marker moved to flags2" and open(p, "rb").read() == v3
+        assert convert(p) == "already v3" and open(p, "rb").read() == v3
     print("asmbin_v4_to_v3 selftest: OK")
 
 

@@ -1,6 +1,6 @@
 ; VENDORED from llm.asm by Alexey Fateev (alesha-pro), https://github.com/alesha-pro/llm.asm (MIT); taken via our fork github.com/tcsenpai/llm.asm, branch qwen35-kernel, commit 1c73255 (adds Qwen3.5) (shared/constants.inc).
 ; Do not edit here: change upstream and re-vendor. Unmodified below this header except the ringzero M7 lines marked
-; "ringzero" (.asmbin v3 + HDR_FLAG_Q4_LAYERS: Q4_0 slot types, untied lm_head, Hv = k * Hk DeltaNet).
+; "ringzero" (.asmbin v3 + flags2 HDR3_F2_EXT_QUANT: Q4_0 slot types, untied lm_head, Hv = k * Hk DeltaNet).
 ; ============================================================================
 ; constants.inc — Linux x86-64 syscalls, .asmbin header layout, Runtime struct
 ; Pure x86-64 NASM assembly (zero libc, zero external dependencies)
@@ -57,8 +57,8 @@
 %define HDR_FLAG_QK_NORM    2
 %define HDR_FLAG_FP16_SCALES 4
 %ifdef QWEN35
-; ringzero (M7): same bit values as upstream llm.asm. Q4_LAYERS = some descriptor slots are Q4_0 (see DESC_QTYPES);
-; Q4_EMBED / Q4K are upstream variants this kernel refuses.
+; ringzero (M7): upstream llm.asm's v4 flag bits, all refused in v3. Q4_LAYERS (8) also marked our Q4 files before
+; HDR3_F2_EXT_QUANT; such a file gets the converter hint (tools/asmbin_v4_to_v3.py moves the bit).
 %define HDR_FLAG_Q4_LAYERS  8
 %define HDR_FLAG_Q4_EMBED   16
 %define HDR_FLAG_Q4K        32
@@ -99,6 +99,8 @@
 %define HDR_FLAGS2          168         ; u32, see HDR_FLAG2_*
 %define HDR_FLAG2_ATTN_OUT_GATE 1       ; full-attn q_proj also carries a sigmoid output gate
 %define HDR_FLAG2_NORMS_1PW_BAKED 2     ; exporter already stored (1+w) for zero-centered norms
+%define HDR3_F2_EXT_QUANT   4           ; ringzero (M7), llm.asm issue #91: per-slot weight type in DESC_QTYPES (else it is 0)
+%define HDR_FLAGS2_KNOWN    (HDR_FLAG2_ATTN_OUT_GATE | HDR_FLAG2_NORMS_1PW_BAKED | HDR3_F2_EXT_QUANT)
 ; 172 reserved. Chat-template token ids / sampling limit (all 0 for Qwen3 files -> asm falls back to TOK_* below):
 %define HDR_TOK_ENDOFTEXT   176
 %define HDR_TOK_IM_START    180
@@ -118,7 +120,7 @@
 ; --- Per-layer descriptor table (HDR_OFF_LAYER_TABLE, n_layers entries) ---
 %define DESC_STRIDE         136         ; u32 type, u32 reserved, 16 x u64 absolute file offsets
 %define DESC_TYPE           0
-%define DESC_QTYPES         4           ; ringzero (M7): weight type, 2 bits per slot i at bit 2i: 0 Q8_0 (or unused), 1 Q4_0
+%define DESC_QTYPES         4           ; ringzero (M7): weight type (HDR3_F2_EXT_QUANT), 2 bits per slot i at bit 2i: 0 Q8_0 (or unused), 1 Q4_0
 %define QTYPE_Q4_0          1
 %define DESC_OFFS           8
 %define LAYER_TYPE_FULL_ATTN 0          ; Qwen3 full attention (only type the kernel runs)

@@ -2,7 +2,7 @@
 ; Do not edit here: change upstream and re-vendor. ringzero changes (M2.5), all marked "ringzero": optional
 ; FP16 KV cache (-DKV_F16): vcvtps2ph on store, dot_f16_avx2 / saxpy_f16_avx2 in gqa_attn_range; and
 ; model_init lets max_seq_override exceed the header's max_seq_len; rope_heads and g_dn_job are global for the
-; batched prefill (M4.8, engine/prefill.asm). M7 (all "ringzero"; .asmbin stays v3): Q4_0 slot types (HDR_FLAG_Q4_LAYERS) tagged into
+; batched prefill (M4.8, engine/prefill.asm). M7 (all "ringzero"; .asmbin stays v3): Q4_0 slot types (flags2 HDR3_F2_EXT_QUANT) tagged into
 ; bit 0 of the slot pointers (desc_tag_q4, also called by prefill.asm), untied lm_head (CTX_LM_HEAD_PTR), DeltaNet with
 ; Hv = ratio * Hk (V head h reads K head h / ratio, q/k copied before the in-place l2norm).
 ; ============================================================================
@@ -200,7 +200,11 @@ model_init:
     je      .err_old_v4                 ; legacy ringzero v4: callers print how to convert it
     cmp     eax, ASMBIN_VERSION_V3
     jne     .err_bad_hdr
+    test    dword [r15 + HDR_FLAGS], HDR_FLAG_Q4_LAYERS     ; earlier ringzero Q4 marker: callers print how to convert it
+    jnz     .err_old_v4
     test    dword [r15 + HDR_FLAGS], HDR_FLAG_Q4_EMBED | HDR_FLAG_Q4K   ; upstream Q4 variants this kernel cannot run
+    jnz     .err_bad_hdr
+    test    dword [r15 + HDR_FLAGS2], ~HDR_FLAGS2_KNOWN
     jnz     .err_bad_hdr
     cmp     eax, eax                    ; ZF = 1 for the jne below
 %else
@@ -381,6 +385,11 @@ model_init:
     mov     eax, [rdx + DESC_QTYPES]    ; ringzero (M7): weight type only on the matrix slots 2..5, 1 bit used (0 Q8_0, 1 Q4_0)
     test    eax, 0xFFFFFAAF
     jnz     .err_layer_type
+    test    eax, eax
+    jz      .qt_ok
+    test    dword [r15 + HDR_FLAGS2], HDR3_F2_EXT_QUANT  ; slot types only with the capability bit
+    jz      .err_layer_type
+.qt_ok:
     mov     eax, [rdx + DESC_TYPE]
     cmp     eax, LAYER_TYPE_FULL_ATTN
     jne     .t_not_full
@@ -633,7 +642,7 @@ model_init:
     mov     rdi, r15
     mov     rsi, r14
     call    sys_munmap
-    mov     rax, -6                     ; old v4 Q4 format (llm.rs prints the converter hint)
+    mov     rax, -6                     ; old Q4 format: v4, or v3 with flags 8 (llm.rs prints the converter hint)
     jmp     .ret
 .err_layer_type:
     mov     rdi, r15

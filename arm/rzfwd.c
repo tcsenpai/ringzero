@@ -24,7 +24,7 @@
 #define RDF(o) (*(const float *)(F + (o)))
 
 static const uint8_t *F;
-static uint32_t dim, ffn, L, nh, nkv, hd, vocab, rot, lk, lv, ld, ck, amax_lim, ver;
+static uint32_t dim, ffn, L, nh, nkv, hd, vocab, rot, lk, lv, ld, ck, amax_lim, ver, xquant;
 static float eps, theta;
 static uint64_t layer_tab, off_emb, off_fn, off_lmh;
 static int maxseq = 4096;
@@ -42,7 +42,7 @@ static const void *slot(uint32_t l, int i) {  // descriptor slot pointer, bit 0 
     uint64_t e = layer_tab + (uint64_t)l * 136, off = RD64(e + 8 + 8 * i);
     if (!off) return 0;
     uintptr_t p = (uintptr_t)(F + off);
-    if (ver >= 4 && ((RD32(e + 4) >> (2 * i)) & 3) == 2) p |= 1;
+    if (xquant && ((RD32(e + 4) >> (2 * i)) & 3) == 1) p |= 1;  // HDR3_F2_EXT_QUANT: slot type 1 = Q4_0
     return (const void *)p;
 }
 static const float *fslot(uint32_t l, int i) { return (const float *)slot(l, i); }
@@ -217,8 +217,11 @@ int main(int argc, char **argv) {
     ver = RD32(4); dim = RD32(8); ffn = RD32(12); L = RD32(16); nh = RD32(20); nkv = RD32(24); hd = RD32(28);
     vocab = RD32(32); eps = RDF(40); theta = RDF(44); off_emb = RD64(72); off_fn = RD64(96); layer_tab = RD64(128);
     lk = RD32(144); lv = RD32(148); ld = RD32(152); ck = RD32(160); rot = RD32(164); amax_lim = RD32(212);
-    off_lmh = ver >= 4 ? RD64(216) : 0;
-    if (ver < 3 || ck != 4 || !(RD32(60) & 4) || lv > 64) { fprintf(stderr, "need a Qwen3.5 v3/v4 file (fp16 scales, conv 4)\n"); return 1; }
+    off_lmh = RD64(216); xquant = RD32(168) & 4;  // flags2 HDR3_F2_EXT_QUANT, as engine/transformer.asm model_init
+    if (ver == 4 || (ver == 3 && (RD32(60) & 8))) { fprintf(stderr, "old Q4 format: convert it with tools/asmbin_v4_to_v3.py\n"); return 1; }
+    if (ver != 3 || (RD32(60) & 48) || (RD32(168) & ~7u) || ck != 4 || !(RD32(60) & 4) || lv > 64) {
+        fprintf(stderr, "need a Qwen3.5 v3 file (fp16 scales, conv 4, known flags)\n"); return 1;
+    }
     fprintf(stderr, "v%u dim %u ffn %u layers %u heads %u/%u x %u, DeltaNet %u/%u x %u, vocab %u, %s lm_head\n", ver, dim,
             ffn, L, nh, nkv, hd, lk, lv, ld, vocab, off_lmh ? "untied" : "tied");
 

@@ -62,16 +62,16 @@ VERSION_V1 = 1
 VERSION_V2 = 2
 VERSION_V3 = 3
 # ringzero (M7): Q4_0 tensors and an untied lm_head stay in v3 (upstream llm.asm uses v4 for Qwen3 dense Q4, so v4 is not ours).
-# The header carries upstream's flag bit values (HDR_FLAG_Q4_LAYERS = 8; Q4_EMBED = 16 and Q4K = 32 are never written here and
-# the kernel refuses them); the per-tensor weight type lives in the descriptor's reserved u32, 2 bits per slot: 0 = Q8_0.
+# Q4 sets the flags2 capability bit HDR3_F2_EXT_QUANT (agreed upstream, llm.asm issue #91): the per-tensor weight type lives
+# in the descriptor's reserved u32, 2 bits per slot: 0 = Q8_0, 1 = Q4_0. Without the bit that u32 stays 0 (Q8 files unchanged).
 QTYPE_Q8_0, QTYPE_Q4_0 = 0, 1
-FLAG_Q4_LAYERS = 8
 Q4_ROLES = ("attn", "attn_out", "dn", "dn_out", "mlp", "mlp_down")
 FLAG_TIED_EMB = 1
 FLAG_QK_NORM = 2
 FLAG_FP16_SCALES = 4
 FLAG2_ATTN_OUT_GATE = 1
 FLAG2_NORMS_1PW_BAKED = 2
+FLAG2_EXT_QUANT = 4  # HDR3_F2_EXT_QUANT
 LAYER_TYPE_FULL_ATTN = 0
 LAYER_TYPE_LINEAR_ATTN = 1
 HEADER_SIZE = 128
@@ -486,7 +486,7 @@ def is_qwen35(cfg: dict) -> bool:
 
 def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_dtype: str = "fp16", force: bool = False,
                     q4: frozenset = frozenset()):
-    """ringzero (M7): q4 = set of matrix roles written as Q4_0 (Q4_ROLES). Always v3: Q4 sets FLAG_Q4_LAYERS and the
+    """ringzero (M7): q4 = set of matrix roles written as Q4_0 (Q4_ROLES). Always v3: Q4 sets FLAG2_EXT_QUANT and the
     descriptor reserved u32 (2-bit weight type per slot, 0 = Q8_0); an untied lm_head sets header u64 216 (0 = tied)."""
     t0 = time.time()
     use_fp16 = scale_dtype == "fp16"
@@ -680,7 +680,7 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
         out.write(b"".join(descs))
 
         # Write 128-byte header
-        flags = (FLAG_TIED_EMB if tie_emb else 0) | FLAG_QK_NORM | (FLAG_FP16_SCALES if use_fp16 else 0) | (FLAG_Q4_LAYERS if q4 else 0)
+        flags = (FLAG_TIED_EMB if tie_emb else 0) | FLAG_QK_NORM | (FLAG_FP16_SCALES if use_fp16 else 0)
         eos_1, eos_2 = (tids["im_end"], tids["endoftext"]) if is35 else (151645, 151643)  # <|im_end|>, <|endoftext|>
         header = struct.pack(
             "<4sIIIIIIIIIffIIIIQQQQQQ16s",
@@ -717,7 +717,7 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
             n_lk, n_lv, lk_dim, lv_dim,
             conv_k,
             rot_dim,  # Qwen3: head_dim (full rotary); Qwen3.5: 64
-            (FLAG2_ATTN_OUT_GATE if gate else 0) | (FLAG2_NORMS_1PW_BAKED if is35 else 0),
+            (FLAG2_ATTN_OUT_GATE if gate else 0) | (FLAG2_NORMS_1PW_BAKED if is35 else 0) | (FLAG2_EXT_QUANT if q4 else 0),
             0,
         )
         assert len(header) == 176  # 172..175 pad (the trailing 0 u32)
@@ -753,7 +753,7 @@ def main():
     ap.add_argument("--scale-dtype", choices=["fp16", "fp32"], default="fp16", help="Per-block Q8_0 scale dtype (fp16 -> v2 compact, fp32 -> v1 legacy)")
     ap.add_argument("--v3", action="store_true", help="ringzero: write a Qwen3 checkpoint as v3 (for the QWEN35 kernel build)")
     ap.add_argument("--q4", default="", help="ringzero (M7): Q4_0 matrix roles, comma list of " + ",".join(Q4_ROLES) +
-                    " or 'all' (embeddings and lm_head stay Q8_0, small tensors f32); writes .asmbin v3 with HDR_FLAG_Q4_LAYERS")
+                    " or 'all' (embeddings and lm_head stay Q8_0, small tensors f32); writes .asmbin v3 with flags2 HDR3_F2_EXT_QUANT")
     args = ap.parse_args()
     q4 = frozenset(Q4_ROLES if args.q4 == "all" else [r for r in args.q4.split(",") if r])
     assert q4 <= set(Q4_ROLES), f"unknown --q4 roles {sorted(q4 - set(Q4_ROLES))}"
