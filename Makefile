@@ -3,7 +3,7 @@ LIMINE_TAG ?= v11.2.1-binary
 LIMINE_URL ?= https://codeberg.org/Limine/Limine.git
 # Model choice (INFO.md "Which model for which machine"): MODEL=2b|4b, QUANT=q8|q4|q4all.
 #   q8     every matrix Q8_0 (.asmbin v3)
-#   q4     MLP (gate/up/down) Q4_0, attention + DeltaNet projections, embed/lm_head Q8_0 (.asmbin v4)
+#   q4     MLP (gate/up/down) Q4_0, attention + DeltaNet projections, embed/lm_head Q8_0 (.asmbin v3 + HDR_FLAG_Q4_LAYERS; the -v4 in file names is historic)
 #   q4all  every projection Q4_0, embed/lm_head Q8_0 (smallest, lowest quality; docs/M7_Q4_RESULT.md)
 #   (norms, conv1d, A_log, dt_bias, in_proj_a/b stay f32 in all of them)
 #   2b q8 (default)  6G guest | 2b q4/q4all: the Q4 kernel test bench, not a product target
