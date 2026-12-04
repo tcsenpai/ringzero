@@ -128,3 +128,33 @@ Parity, all identical before and after: `/prefill` state hash for block 1 and bl
 (1 thread, token by token) logits sha256 2B q8 512 positions `ba9bc24c...89ec32` (= the T79 reference) and 4B q4
 256 positions `19c57814...f6e0e9`. No 2B decode regression at 8 or 16 cores, so no core-count gate is needed on
 this evidence.
+
+## T138: KV prefetch (upstream llm.asm #107), measured 2026-12-04, NOT ported
+
+#107 prefetches K/V rows through the block table because #70 split each head's KV into 32-token blocks and the
+hardware prefetchers lose the stream at every block boundary. ringzero has no paged KV: `cache[l, kv_h, pos, hd]`
+is contiguous per head (K rows 1 KiB apart for f32, 512 B for f16), so the K score loop is a plain stream and the
+block-table half of #107 has nothing to fix. The Linux head-major mapping is the same idea (already our layout);
+"batched prefill pairs heads" is already in via #90 (`tp_gqa_attn_pair`). The only analogue is the pair path's V
+loop (`.p_vt`), which walks one 128 B column slice per pass at a head_dim stride; I prototyped a prefetch 16
+positions ahead there (6 lines, no number changes) and measured it.
+
+Fedora (8 and 16 vCPU KVM, nice 10, BIOS, `boottest.py`), before = main 6857f6c, after = + the prefetch, 3 rounds
+interleaved at 8 vCPU (each boot 3 x `/prefill 32` of the 1915-token prefix, 3 x `/bench` 64-token decode:
+median of 9 / 12), 1 round at 16 vCPU (median of 3 / 4). tok/s. 4B = systemist q4 MLP T133 v3 file.
+
+| Model | vCPU | Prefill before | after | | Decode before | after | |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2B q8 | 8 | 202.2 | 172.3 | -14.8% | 32.16 | 31.92 | -0.7% |
+| 4B q4 | 8 | 64.8 | 71.3 | +10.0% | 18.32 | 19.05 | +4.0% |
+| 2B q8 | 16 | 190.3 | 161.9 | -14.9% | 30.45 | 30.52 | +0.2% |
+| 4B q4 | 16 | 60.1 | 61.5 | +2.3% | 17.77 | 18.02 | +1.4% |
+
+Decode is inside run-to-run noise (2B samples 28.9-34.6 in both builds); 2B prefill is consistently about 15%
+slower, 4B prefill moves the other way by an amount inside the 4B spread. No gain beyond noise, a 2B regression:
+the change was dropped and not committed.
+
+Parity (identical before and after, so the prefetch is numerically inert): `/prefill` state hash 2B
+`0xe1e7c9dc942d4d1d / 0x20b67960b4a20e12`, 4B `0x319bee4b6abda259 / 0x0e135b9d9ff0046d` in all 24 boots; boot
+SELFTEST PASS on 2B; `arm/ref/x86_logits` logits sha256 2B q8 512 positions `7f0823dc...` and 4B q4 256 positions
+`d6545be4...`, equal for both builds.
