@@ -387,7 +387,12 @@ pub fn bench() -> Stats {
 pub fn gen_debug(max_tok: u64, text: &str) {
     static mut P: [u8; 16384] = [0; 16384];
     let p = unsafe { &mut *core::ptr::addr_of_mut!(P) };
-    let k = text.len().min(p.len() - 1);
+    // tok_build_chat_prompt has no pre-split: the whole text is one BPE piece, and the engine cuts a piece to the
+    // room left (MAX_PROMPT_TOKENS - 16 bytes with the template). Refuse rather than cut (upstream llm.asm #111).
+    if text.len() > MAX_PROMPT_TOKENS as usize - 16 {
+        return println!("[gen] prompt too long: {} bytes, the raw tokenizer takes {}", text.len(), MAX_PROMPT_TOKENS - 16);
+    }
+    let k = text.len();
     p[..k].copy_from_slice(&text.as_bytes()[..k]);
     p[k] = 0;
     let temp = unsafe { core::ptr::addr_of_mut!(TEMP_BITS).replace(0) };
