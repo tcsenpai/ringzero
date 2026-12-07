@@ -1,6 +1,6 @@
 # Roadmap
 
-Generated from the mycelium plan (`myc list --all`), 2026-12-07.
+Generated from the mycelium plan (`myc list --all`), 2026-12-08.
 
 ```text
 
@@ -73,7 +73,7 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-07.
 │                   └── ✓ 🟢 M5b WASI runtime [E1]
 │                       └── ✓ 🟢 M8 Demo apps on ringzero (Python + WASM) [E1]
 │                           └── T34: Beta release gate (circular)
-○ 🟠 Release 0.1.3 Think Twice [E1]
+✓ 🟠 Release 0.1.3 Think Twice [E1]
 ✓ 🟠 Kernel page fault on binary tool output + unfinished write_file (found by T99) [E1]
 ✓ 🟠 Goal-check judge spike: decider-0.8b vs 4B self-check on EVAL v2 turns (T49 use case) [E1]
 ✓ 🟠 LoRA pilot on the 2B q8 with TRAIN v2.1 (T68 step 4d) [E1]
