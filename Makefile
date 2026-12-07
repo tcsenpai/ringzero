@@ -21,14 +21,14 @@ MODEL_REPO := Qwen/Qwen3.5-$(shell echo $(MODEL) | tr b B)
 ifeq ($(QUANT),q4)
 MODEL_FILE := models/qwen35-$(MODEL)-q4_0mlp-v4.asmbin
 MODEL_EXPORT := --q4 mlp,mlp_down
-EDITION    := ringzero Qwen35@$(MODEL).q4-Qwen3@0.6b (QweQwe)
+EDITION    := ringzero Qwen35@$(MODEL).q4-Qwen3@0.6b (Think Twice)
 else ifeq ($(QUANT),q4all)
 MODEL_FILE := models/qwen35-$(MODEL)-q4_0-v4.asmbin
 MODEL_EXPORT := --q4 all
-EDITION    := ringzero Qwen35@$(MODEL).q4all-Qwen3@0.6b (QweQwe)
+EDITION    := ringzero Qwen35@$(MODEL).q4all-Qwen3@0.6b (Think Twice)
 else ifeq ($(QUANT),q8)
 MODEL_FILE := models/qwen35-$(MODEL)-q8_0-v3.asmbin
-EDITION    := ringzero Qwen35@$(MODEL)-Qwen3@0.6b (QweQwe)
+EDITION    := ringzero Qwen35@$(MODEL)-Qwen3@0.6b (Think Twice)
 else
 $(error QUANT must be q8, q4 or q4all)
 endif

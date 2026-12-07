@@ -77,7 +77,7 @@ ringzero[main]> count the lines of /demo/stats.py with wc
 
 ## Try it
 
-Prebuilt images of the latest beta (0.1.2, both editions, and the data disk) and how to run them:
+Prebuilt images of the latest beta (0.1.3, both editions, and the data disk) and how to run them:
 [docs/BETA.md](docs/BETA.md). To build it yourself you need a Linux machine with KVM and about 16 GB of RAM. The full list of build tools is in
 [INFO.md](INFO.md#build-and-run).
 
@@ -114,18 +114,19 @@ Pick one at build time with `MODEL` and `QUANT`. All of them run on the same eng
 | `MODEL=4b QUANT=q8` | best quality | 8 GB | about 14 |
 | `MODEL=2b` (default) | fastest, smaller machines | 6 GB | about 34 |
 
-The release images (0.1.2) ship our own tool-call fine-tunes of Qwen3.5, the "systemist" models, in the two
+The release images (0.1.3) ship our own tool-call fine-tunes of Qwen3.5, the "systemist" models, in the two
 editions, plus a goal judge that is off by default (`!set judge on`). On a sealed test of 722 requests they get the
 turn right far more often than the stock weights:
 
 | Edition | Agent model | Turn outcome, stock -> systemist | Weights |
 |---|---|---:|---|
 | 4B q4 | Qwen3.5-4B systemist | 85.9% -> 92.7% | [ringzero-qwen3.5-4b-systemist](https://huggingface.co/Pleistocene/ringzero-qwen3.5-4b-systemist) |
-| 2B q8 | Qwen3.5-2B systemist | 73.1% -> 88.5% | [ringzero-qwen3.5-2b-systemist](https://huggingface.co/Pleistocene/ringzero-qwen3.5-2b-systemist) |
+| 2B q8 | Qwen3.5-2B systemist (new in 0.1.3) | 73.1% -> 94.5% | [ringzero-qwen3.5-2b-systemist](https://huggingface.co/Pleistocene/ringzero-qwen3.5-2b-systemist) |
 | both | decider-0.8b goal judge | off by default | [ringzero-decider-0.8b-judge](https://huggingface.co/Pleistocene/ringzero-decider-0.8b-judge) |
 
 `make beta` builds the editions with them; plain `make iso` uses the stock weights from `make model`. Results and
-limits: [docs/research/SEALED_TEST_012.md](docs/research/SEALED_TEST_012.md).
+limits: [docs/research/SEALED_TEST_012.md](docs/research/SEALED_TEST_012.md) and, for the 0.1.3 2B,
+[docs/research/T141_2B_RELEASE_CHECKS.md](docs/research/T141_2B_RELEASE_CHECKS.md).
 
 Needs an x86-64 CPU with AVX2, FMA and F16C (most desktop and laptop CPUs since 2015). Details and the other options:
 [INFO.md](INFO.md#which-model-for-which-machine).
@@ -166,7 +167,8 @@ Experimental. It runs in QEMU/KVM with virtio devices; real hardware is on the r
 - **Alexey Fateev ([alesha-pro](https://github.com/alesha-pro))** for [llm.asm](https://github.com/alesha-pro/llm.asm),
   an LLM inference engine written in assembly that boots on bare metal. ringzero's engine is llm.asm, extended
   for Qwen3.5 (our fork: [tcsenpai/llm.asm](https://github.com/tcsenpai/llm.asm)), and its thread pool comes
-  from llm.asm's bare-metal OS. Without it this project would not exist.
+  from llm.asm's bare-metal OS. Our Q4_0 per-slot format extension was merged upstream (llm.asm PR #116), and
+  ringzero's `.asmbin` lm_head layout matches upstream's. Without it this project would not exist.
 - **Daeyeon Son** for [ProbeLogits](https://arxiv.org/abs/2604.11943) and Anima OS, which show what a kernel
   can do when it can read the model's logits directly.
 

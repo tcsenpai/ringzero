@@ -105,11 +105,11 @@ const MIB: u64 = 1024 * 1024;
 /// M7: `make MODEL=9b` builds the 9B edition (Makefile sets RINGZERO_EDITION)
 pub(crate) const EDITION: &str = match option_env!("RINGZERO_EDITION") {
     Some(e) => e,
-    None => "ringzero Qwen35@2b-Qwen3@0.6b (QweQwe)",
+    None => "ringzero Qwen35@2b-Qwen3@0.6b (Think Twice)",
 };
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// release channel shown next to the version (the release name is the edition tag, e.g. QweQwe)
+/// release channel shown next to the version (the release name is the edition tag, e.g. Think Twice)
 pub(crate) const CHANNEL: &str = "beta";
 
 /// T47: the boot banner (14 lines, at most 70 columns): the R0 die and the name, then version, edition, models and
@@ -147,7 +147,7 @@ fn banner(fb: Option<(usize, usize, usize)>) {
             _ => println!(" {}{}{}", sgr(PROMPT), name, sgr(RESET)),
         }
     }
-    // models: the edition's names ("ringzero Qwen35@2b-Qwen3@0.6b (QweQwe)") next to the module sizes
+    // models: the edition's names ("ringzero Qwen35@2b-Qwen3@0.6b (Think Twice)") next to the module sizes
     let mods = MODULES.get_response().map(|r| r.modules()).unwrap_or(&[]);
     let mib = |s: &[u8]| mods.iter().find(|m| m.path().to_bytes().ends_with(s)).map_or(0, |m| m.size() / MIB);
     let agent_mib = match mib(b"/model.asmbin") {

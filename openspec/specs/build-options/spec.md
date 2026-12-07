@@ -18,12 +18,12 @@ Source: Makefile MODEL, QUANT, MODEL_FILE
 - **THEN** that file is the boot model and the edition is `ringzero (custom model)`
 
 ### Requirement: Edition name
-The build SHALL pass the edition name to the kernel in RINGZERO_EDITION: `ringzero Qwen35@<size>-Qwen3@0.6b (QweQwe)` for q8, with `.q4` or `.q4all` after the size for the Q4 builds; a kernel built without it SHALL use `ringzero Qwen35@2b-Qwen3@0.6b (QweQwe)`.
+The build SHALL pass the edition name to the kernel in RINGZERO_EDITION: `ringzero Qwen35@<size>-Qwen3@0.6b (Think Twice)` for q8, with `.q4` or `.q4all` after the size for the Q4 builds; a kernel built without it SHALL use `ringzero Qwen35@2b-Qwen3@0.6b (Think Twice)`.
 Source: Makefile EDITION, target kernel; kernel/src/main.rs EDITION; kernel/build.rs main
 
 #### Scenario: 4B q4
 - **WHEN** the user runs `make iso MODEL=4b QUANT=q4`
-- **THEN** the boot banner names `ringzero Qwen35@4b.q4-Qwen3@0.6b (QweQwe)`
+- **THEN** the boot banner names `ringzero Qwen35@4b.q4-Qwen3@0.6b (Think Twice)`
 
 ### Requirement: EMBED
 `EMBED` SHALL name the embedder file, default models/qwen3-embed-0.6b-q8_0-v3.asmbin, copied into the ISO as boot/embed.asmbin.

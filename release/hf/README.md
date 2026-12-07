@@ -36,14 +36,15 @@ standard format (merged safetensors and the LoRA adapter) are in their own repos
 
 | File | Edition | Guest RAM |
 |---|---|---|
-| `ringzero-0.1.2-4b-q4.iso` | 4B systemist (Q4 MLP, Q8 attention) + Qwen3-Embedding-0.6B + goal judge, recommended | 8 GB |
-| `ringzero-0.1.2-2b-q8.iso` | 2B systemist Q8 + Qwen3-Embedding-0.6B + goal judge, smaller and faster | 6 GB |
-| `SHA256SUMS` | checksums of the 0.1.2 files | |
+| `ringzero-0.1.3-4b-q4.iso` | 4B systemist (Q4 MLP, Q8 attention) + Qwen3-Embedding-0.6B + goal judge, recommended | 8 GB |
+| `ringzero-0.1.3-2b-q8.iso` | 2B systemist Q8 + Qwen3-Embedding-0.6B + goal judge, smaller and faster | 6 GB |
+| `SHA256SUMS` | checksums of the 0.1.3 files | |
 
-Current release: 0.1.2 "QweQwe" (beta). Since 0.1.2 both editions ship the systemist tool-call fine-tunes of
-Qwen3.5 (sealed test, turn outcome: 2B 73.1% to 88.5%, 4B 85.9% to 92.7%) and the goal judge, off by default
-(`!set judge on`). The 0.1.1 (`ringzero-0.1.1-*.iso`) and 0.1.0 (`ringzero-beta-*.iso`) images stay in this
-repository; their checksums are on the GitHub releases v0.1.1 and v0.1.0-beta.
+Current release: 0.1.3 "Think Twice" (beta). Both editions ship the systemist tool-call fine-tunes of Qwen3.5
+and the goal judge, off by default (`!set judge on`). 0.1.3 has a new 2B systemist (sealed test, turn outcome:
+stock 73.1%, 0.1.2 88.5%, 0.1.3 94.5%); the 4B systemist is 0.1.2's (85.9% to 92.7%), in the engine's current Q4
+format. The 0.1.2 (`ringzero-0.1.2-*.iso`), 0.1.1 (`ringzero-0.1.1-*.iso`) and 0.1.0 (`ringzero-beta-*.iso`)
+images stay in this repository; their checksums are on the GitHub releases v0.1.2, v0.1.1 and v0.1.0-beta.
 
 Engine files (`.asmbin`, the format the kernel loads; `make iso MODEL=path` boots any of them):
 
@@ -57,7 +58,7 @@ Engine files (`.asmbin`, the format the kernel loads; `make iso MODEL=path` boot
 
 The data disk with the preinstalled programs (python3, sqlite3, jq, lua, QuickJS, ripgrep, coreutils, an
 editor) is on the GitHub release page of the repository
-(v0.1.2, `ringzero-0.1.2-disk.img.xz`).
+(v0.1.3, `ringzero-0.1.3-disk.img.xz`).
 
 ## Run
 

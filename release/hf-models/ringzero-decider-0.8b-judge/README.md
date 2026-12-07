@@ -14,7 +14,7 @@ tags:
 
 # ringzero decider-0.8b goal judge
 
-The end-of-turn goal judge of [ringzero](https://github.com/tcsenpai/ringzero) 0.1.2, an experimental x86-64
+The end-of-turn goal judge of [ringzero](https://github.com/tcsenpai/ringzero) 0.1.2 and 0.1.3, an experimental x86-64
 operating system whose language model runs in ring 0. It is a LoRA fine-tune of
 [Mapika/decider-0.8b](https://huggingface.co/Mapika/decider-0.8b) that reads one agent turn (the user's request, the
 tool calls that ran with their results, any y/N exchange; not the final answer) and picks one of five options: done,
@@ -75,7 +75,7 @@ ships off.
 
 ## Limits
 
-- Calibrated on the stock Qwen3.5 agents' turns; ringzero 0.1.2 ships the systemist agents, whose failures are fewer
+- Calibrated on the stock Qwen3.5 agents' turns; ringzero 0.1.2 and later ship the systemist agents, whose failures are fewer
   and may look different. Not re-measured with them.
 - English failed 4B turns are caught less often (4 of 11 or 12) than Italian ones (12 of 17).
 - The recall intervals are wide (29 and 57 failed turns): 55% on the 4B is 38 to 72%.
@@ -99,6 +99,6 @@ Apache-2.0, as the base model.
   author = {tcsenpai},
   year   = {2026},
   url    = {https://github.com/tcsenpai/ringzero},
-  note   = {decider-0.8b goal judge, release 0.1.2}
+  note   = {decider-0.8b goal judge, releases 0.1.2 and 0.1.3}
 }
 ```

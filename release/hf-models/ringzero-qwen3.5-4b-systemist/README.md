@@ -13,7 +13,7 @@ tags:
 
 # ringzero Qwen3.5-4B systemist
 
-The agent model of the 4B edition (the recommended one) of [ringzero](https://github.com/tcsenpai/ringzero) 0.1.2, an experimental
+The agent model of the 4B edition (the recommended one) of [ringzero](https://github.com/tcsenpai/ringzero) 0.1.2 and 0.1.3, an experimental
 x86-64 operating system whose language model runs in ring 0. "Systemist" is a LoRA fine-tune of
 [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) on ringzero's own tool calls: reading `/proc` and `/sys`,
 files, settings, memory, programs, power, and asking the user when a request leaves out the target or the value.
@@ -25,9 +25,12 @@ files, settings, memory, programs, power, and asking the user when a request lea
 
 The ISO ships this model converted to the engine's q4 format (MLP Q4_0, the other projections and embeddings Q8_0):
 `systemist-4b-q4_0mlp-v4.asmbin` in
-[Pleistocene/ringzero](https://huggingface.co/Pleistocene/ringzero) (`models/`). Exporting this repository's merged
-weights with ringzero's `tools/export_weights.py --q4 mlp,mlp_down` gives that file byte for byte (SHA-256
-`c42e1422cd1bb6125de3b7912487257e0dfae94add8c98f3e3dee1c21a71bb47`).
+[Pleistocene/ringzero](https://huggingface.co/Pleistocene/ringzero) (`models/`, SHA-256
+`8a02edd5a0aaa2ba3847d17582b2a824696256a93c0b8a914fdfc3e625008b69`; the "-v4" in the name is historic). Since 0.1.3
+the file uses upstream llm.asm's Q4 layout (`.asmbin` v3 with a flags2 capability bit). 0.1.2 shipped the same
+weights in the older version-4 layout (`c42e1422...1a71bb47`, which `tools/export_weights.py --q4 mlp,mlp_down` of
+0.1.2 gives byte for byte from this repository's merged weights); `tools/asmbin_v4_to_v3.py` converts it to the
+0.1.3 file without changing any weight.
 
 ## Intended use
 
@@ -107,6 +110,6 @@ Apache-2.0, as the base model.
   author = {tcsenpai},
   year   = {2026},
   url    = {https://github.com/tcsenpai/ringzero},
-  note   = {Qwen3.5-4B systemist, release 0.1.2}
+  note   = {Qwen3.5-4B systemist, releases 0.1.2 and 0.1.3}
 }
 ```
