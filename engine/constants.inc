@@ -87,7 +87,8 @@
 %define HDR_OFF_FINAL_NORM  96
 %define HDR_FILE_SIZE       104
 %ifdef QWEN35
-; 112..127 reserved. v3 extension:
+%define HDR_OFF_LM_HEAD     112         ; u64 untied lm_head (Q8_0) offset, 0 = tied to embed (upstream llm.asm 13d1eb2)
+; 120..127 reserved. v3 extension:
 %define HDR_OFF_LAYER_TABLE 128         ; u64 file offset of the per-layer descriptor table
 %define HDR_LAYER_TYPE_MASK 136         ; u64 bit l = 1 -> layer l is not type 0 (info only)
 %define HDR_N_LIN_K_HEADS   144         ; u32 linear-attention dims (0 for pure full-attn models)
@@ -112,8 +113,8 @@
 %define HDR_TOK_NL          204
 %define HDR_TOK_NL2         208
 %define HDR_ARGMAX_LIMIT    212         ; valid token ids are < this (0 -> vocab_size)
-%define HDR_OFF_LM_HEAD     216         ; ringzero (M7): u64 untied lm_head (Q8_0) offset, 0 = tied to embed
-; 224..255 reserved (zero)
+%define HDR_OLD_LM_HEAD     216         ; ringzero (M7) lm_head offset before upstream took 112: nonzero gets the converter hint
+; 216..255 reserved (zero)
 %endif
 
 %ifdef QWEN35

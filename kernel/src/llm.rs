@@ -329,7 +329,7 @@ pub fn init(base: *const u8, size: u64) -> bool {
     let r = unsafe { model_init(base, size, CTX_LEN) };
     if r < 0 {
         if r == -6 {
-            crate::klog!(b'E', "model: model file is an old Q4 format (v4, or v3 with flags 8): convert it with tools/asmbin_v4_to_v3.py");
+            crate::klog!(b'E', "model: model file is an old ringzero format (v4, v3 with flags 8, or lm_head at 216): convert it with tools/asmbin_v4_to_v3.py");
         } else {
             crate::klog!(b'E', "model: model_init failed ({})", r);
         }

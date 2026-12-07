@@ -207,6 +207,8 @@ model_init:
     jnz     .err_bad_hdr
     test    dword [r15 + HDR_FLAGS2], ~HDR_FLAGS2_KNOWN
     jnz     .err_bad_hdr
+    cmp     qword [r15 + HDR_OLD_LM_HEAD], 0    ; lm_head still at the old ringzero offset: callers print how to convert it
+    jne     .err_old_v4
     cmp     eax, eax                    ; ZF = 1 for the jne below
 %else
     mov     eax, [r15 + HDR_VERSION]
@@ -643,7 +645,7 @@ model_init:
     mov     rdi, r15
     mov     rsi, r14
     call    sys_munmap
-    mov     rax, -6                     ; old Q4 format: v4, or v3 with flags 8 (llm.rs prints the converter hint)
+    mov     rax, -6                     ; old format: v4, v3 with flags 8 or lm_head at 216 (llm.rs prints the converter hint)
     jmp     .ret
 .err_layer_type:
     mov     rdi, r15
