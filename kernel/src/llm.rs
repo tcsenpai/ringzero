@@ -32,11 +32,13 @@ const MAX_PROMPT_TOKENS: u64 = 8192;
 const MAX_GEN_TOKENS: u64 = 8192;
 pub const CTX_LEN: u64 = 32768; // M2.5 (M1-M3: 2048, kernel.asm opt_ctx_len default)
 
-// docs/qwen35-2b/golden_2b.json
+// docs/golden_2b.json: HF fp32 greedy ids, equal to the engine's Q8_0 ids, for the shipped 2B systemist (0.1.3,
+// T137 step 18,600) and for the stock Qwen3.5-2B that plain `make iso` boots
 const GOLDEN_PROMPT: &[u8] = b"Say hi in 5 words.\0";
 const GOLDEN_PROMPT_IDS: [u32; 19] =
     [248045, 846, 198, 44240, 15131, 303, 220, 20, 4105, 13, 248046, 198, 248045, 74455, 198, 248068, 271, 248069, 271];
-const GOLDEN_GEN_IDS: [u32; 3] = [9419, 1017, 0];
+const GOLDEN_GEN_IDS: [u32; 10] = [9419, 1017, 0, 2500, 628, 353, 1438, 488, 3242, 30]; // "Hello there! How can I help you today?"
+const GOLDEN_GEN_IDS_STOCK: [u32; 3] = [9419, 1017, 0]; // "Hello there!"
 const BENCH_PROMPT: &[u8] = b"Explain how a CPU cache works in 3 concise sentences.\0";
 
 pub static mut THINK: u64 = 0;
@@ -362,17 +364,18 @@ pub fn selftest() -> bool {
     let s = run(GOLDEN_PROMPT, &Opts { max_tok: 16, print_toks: true, margins: false });
     let p = unsafe { core::slice::from_raw_parts(ctx(CTX_BUF_PROMPT) as *const u32, s.n_prompt as usize) };
     let g = unsafe { core::slice::from_raw_parts(ctx(CTX_BUF_GEN) as *const u32, s.n_gen as usize) };
-    let ok = p == GOLDEN_PROMPT_IDS && g == GOLDEN_GEN_IDS;
-    // M7: golden_2b.json is the 2B Q8_0 (.asmbin v3, dim 2048) reference; other models print their ids only
+    let (sys, stock) = (g == GOLDEN_GEN_IDS, g == GOLDEN_GEN_IDS_STOCK);
+    let ok = p == GOLDEN_PROMPT_IDS && (sys || stock);
+    // M7: the goldens are 2B Q8_0 (.asmbin v3, dim 2048) references; other models print their ids only
     if unsafe { *((ctx(0) + 4) as *const u32) } != 3 || ctx(88) != 2048 {
-        crate::klog!(b'I', "SELFTEST n/a (golden is the 2B Q8_0 reference, not this model; ids above)");
+        crate::klog!(b'I', "SELFTEST n/a (the goldens are the 2B Q8_0 references, not this model; ids above)");
         return true;
     }
     crate::klog!(b'I',
-        "SELFTEST {} (prompt ids {}, generated ids {} vs golden 9419,1017,0 + <|im_end|>)",
+        "SELFTEST {} (prompt ids {}, generated ids {} + <|im_end|>)",
         if ok { "PASS" } else { "FAIL" },
         if p == GOLDEN_PROMPT_IDS { "match" } else { "DIFFER" },
-        if g == GOLDEN_GEN_IDS { "match" } else { "DIFFER" }
+        if sys { "match the systemist golden" } else if stock { "match the stock golden" } else { "DIFFER from both goldens" }
     );
     ok
 }
