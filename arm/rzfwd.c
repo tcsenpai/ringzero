@@ -2,7 +2,7 @@
 // Follows engine/transformer.asm (docs/qwen35-2b/FORMAT_V3.md layout, the mirror's op order): token embedding
 // row dequant, per layer RMSNorm -> full attention (QK norm, partial RoPE, FP16 KV cache, sigmoid output gate) or
 // Gated DeltaNet (conv4 + SiLU, l2norm, decay / beta, recurrent state, gated RMSNorm), residual, RMSNorm, SwiGLU MLP;
-// final norm and the tied (or v4 untied) lm_head. Every projection goes through arm/matmul.S (bit exact against the
+// final norm and the tied (or untied, header 112) lm_head. Every projection goes through arm/matmul.S (bit exact against the
 // x86 kernel); the vector kernels of arm/math.S do the norms, SiLU and the attention dots.
 // Usage: rzfwd MODEL.asmbin IDS.bin [-t THREADS (default: online CPUs - 1)] [-n MAXTOK] [-o OUT.logits] [-g NGEN]
 //   IDS.bin = u32 token ids (arm/ref/x86_logits writes them with the engine's tokenizer).
@@ -217,8 +217,10 @@ int main(int argc, char **argv) {
     ver = RD32(4); dim = RD32(8); ffn = RD32(12); L = RD32(16); nh = RD32(20); nkv = RD32(24); hd = RD32(28);
     vocab = RD32(32); eps = RDF(40); theta = RDF(44); off_emb = RD64(72); off_fn = RD64(96); layer_tab = RD64(128);
     lk = RD32(144); lv = RD32(148); ld = RD32(152); ck = RD32(160); rot = RD32(164); amax_lim = RD32(212);
-    off_lmh = RD64(216); xquant = RD32(168) & 4;  // flags2 HDR3_F2_EXT_QUANT, as engine/transformer.asm model_init
-    if (ver == 4 || (ver == 3 && (RD32(60) & 8))) { fprintf(stderr, "old Q4 format: convert it with tools/asmbin_v4_to_v3.py\n"); return 1; }
+    off_lmh = RD64(112); xquant = RD32(168) & 4;  // flags2 HDR3_F2_EXT_QUANT, as engine/transformer.asm model_init
+    if (ver == 4 || (ver == 3 && ((RD32(60) & 8) || RD64(216)))) {  // old Q4 marker or lm_head at the old offset 216
+        fprintf(stderr, "old ringzero format: convert it with tools/asmbin_v4_to_v3.py\n"); return 1;
+    }
     if (ver != 3 || (RD32(60) & 48) || (RD32(168) & ~7u) || ck != 4 || !(RD32(60) & 4) || lv > 64) {
         fprintf(stderr, "need a Qwen3.5 v3 file (fp16 scales, conv 4, known flags)\n"); return 1;
     }

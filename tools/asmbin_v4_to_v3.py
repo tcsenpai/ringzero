@@ -3,6 +3,7 @@
 in place to the current v3 + flags2 HDR3_F2_EXT_QUANT form (slot types 0 = Q8_0 / 1 = Q4_0, upstream llm.asm nibble
 order). Header, layer table and the nibble bytes of Q4_0 tensors only: a byte permutation, no requantization, scales untouched.
 A v3 file that still carries the earlier marker (flags bit value 8) gets the header bit moved to flags2, nothing else.
+An untied lm_head offset at the old ringzero header u64 216 moves to 112, where upstream llm.asm (13d1eb2) reads it.
 Idempotent: a current v3 file is left alone. Restartable: Q4 layers repacked so far are counted in header u32 224 (reserved,
 cleared at the end). `--selftest` builds synthetic files and checks them against the exporter's own packing."""
 import os, struct, sys, tempfile
@@ -10,6 +11,7 @@ import numpy as np
 
 OLD_FLAG_Q4_LAYERS, DESC_STRIDE = 8, 136
 OFF_FLAGS, OFF_NLAYERS, OFF_LAYER_TABLE, OFF_FLAGS2, OFF_PROGRESS = 60, 16, 128, 168, 224
+OFF_LM_HEAD, OFF_OLD_LM_HEAD = 112, 216
 FLAG2_ATTN_OUT_GATE, FLAG2_EXT_QUANT = 1, 4
 
 
@@ -36,20 +38,37 @@ def repack(buf: bytes, M: int, K: int) -> bytes:
     return a.tobytes()
 
 
+def move_lm_head(h: bytearray) -> bool:
+    """Old ringzero untied lm_head offset (u64 216) to upstream's u64 112. True if the header changed."""
+    old, = struct.unpack_from("<Q", h, OFF_OLD_LM_HEAD)
+    if not old:
+        return False
+    cur, = struct.unpack_from("<Q", h, OFF_LM_HEAD)
+    assert cur in (0, old), f"lm_head offset at both 112 ({cur}) and 216 ({old})"
+    struct.pack_into("<Q", h, OFF_LM_HEAD, old)
+    struct.pack_into("<Q", h, OFF_OLD_LM_HEAD, 0)
+    return True
+
+
 def convert(path: str, _stop_after=None) -> str:
     with open(path, "r+b") as f:
         h = bytearray(f.read(256))
         assert h[:4] == b"ASML", "not an .asmbin"
         ver, = struct.unpack_from("<I", h, 4)
         if ver == 3:
+            done = []
             flags, = struct.unpack_from("<I", h, OFF_FLAGS)
-            if not flags & OLD_FLAG_Q4_LAYERS:
+            if flags & OLD_FLAG_Q4_LAYERS:
+                flags2, = struct.unpack_from("<I", h, OFF_FLAGS2)
+                struct.pack_into("<I", h, OFF_FLAGS, flags & ~OLD_FLAG_Q4_LAYERS)
+                struct.pack_into("<I", h, OFF_FLAGS2, flags2 | FLAG2_EXT_QUANT)
+                done.append("v3 Q4 marker moved to flags2")
+            if move_lm_head(h):
+                done.append("lm_head offset moved 216 -> 112")
+            if not done:
                 return "already v3"
-            flags2, = struct.unpack_from("<I", h, OFF_FLAGS2)
-            struct.pack_into("<I", h, OFF_FLAGS, flags & ~OLD_FLAG_Q4_LAYERS)
-            struct.pack_into("<I", h, OFF_FLAGS2, flags2 | FLAG2_EXT_QUANT)
-            f.seek(0); f.write(h)
-            return "v3 Q4 marker moved to flags2"
+            f.seek(0); f.write(h)  # header only, one write
+            return ", ".join(done)
         assert ver == 4, f"unsupported version {ver}"
         n, = struct.unpack_from("<I", h, OFF_NLAYERS)
         tab, = struct.unpack_from("<Q", h, OFF_LAYER_TABLE)
@@ -82,6 +101,7 @@ def convert(path: str, _stop_after=None) -> str:
         struct.pack_into("<I", h, OFF_FLAGS2, flags2 | (FLAG2_EXT_QUANT if any_q4 else 0))
         struct.pack_into("<I", h, 4, 3)
         struct.pack_into("<I", h, OFF_PROGRESS, 0)
+        move_lm_head(h)
         f.seek(tab); f.write(descs)  # table first, header last: an interrupted run still reads as v4 and can be rerun
         f.flush(); os.fsync(f.fileno())
         f.seek(0); f.write(h)
@@ -131,6 +151,7 @@ def selftest():
         qn = sum((t == 2) << (2 * s) for s, t in zip((2, 3, 4, 5), types))
         d_old.append(struct.pack("<II16Q", ltype, qo, *offs)); d_new.append(struct.pack("<II16Q", ltype, qn, *offs))
     h3 = bytearray(h)
+    struct.pack_into("<Q", h3, OFF_OLD_LM_HEAD, 0); struct.pack_into("<Q", h3, OFF_LM_HEAD, 12345)
     struct.pack_into("<I", h3, 4, 3); struct.pack_into("<I", h3, OFF_FLAGS2, FLAG2_ATTN_OUT_GATE | FLAG2_EXT_QUANT)
     v4 = bytes(h) + b"".join(d_old) + bytes(src)
     v3 = bytes(h3) + b"".join(d_new) + bytes(exp)
@@ -158,6 +179,28 @@ def selftest():
         open(p, "wb").write(old3)
         assert convert(p) == "v3 Q4 marker moved to flags2" and open(p, "rb").read() == v3
         assert convert(p) == "already v3" and open(p, "rb").read() == v3
+        # v3 with the lm_head at the old offset 216 (untied 4B/9B before upstream 13d1eb2): header only, rerun is a no-op
+        old3 = bytearray(v3)
+        struct.pack_into("<Q", old3, OFF_LM_HEAD, 0); struct.pack_into("<Q", old3, OFF_OLD_LM_HEAD, 12345)
+        open(p, "wb").write(old3)
+        assert convert(p) == "lm_head offset moved 216 -> 112" and open(p, "rb").read() == v3
+        assert convert(p) == "already v3" and open(p, "rb").read() == v3
+        # both old markers at once
+        struct.pack_into("<I", old3, OFF_FLAGS, 1 | 2 | 4 | OLD_FLAG_Q4_LAYERS); struct.pack_into("<I", old3, OFF_FLAGS2, FLAG2_ATTN_OUT_GATE)
+        open(p, "wb").write(old3)
+        assert convert(p) == "v3 Q4 marker moved to flags2, lm_head offset moved 216 -> 112" and open(p, "rb").read() == v3
+        # tied v3 (2B): nothing at 112 or 216, file untouched
+        tied = bytearray(v3); struct.pack_into("<Q", tied, OFF_LM_HEAD, 0)
+        open(p, "wb").write(tied)
+        assert convert(p) == "already v3" and open(p, "rb").read() == tied
+        # offsets at both places that disagree: refused, file untouched
+        bad = bytearray(v3); struct.pack_into("<Q", bad, OFF_OLD_LM_HEAD, 999)
+        open(p, "wb").write(bad)
+        try:
+            convert(p); raise SystemExit("conflicting lm_head offsets accepted")
+        except AssertionError:
+            pass
+        assert open(p, "rb").read() == bad
     print("asmbin_v4_to_v3 selftest: OK")
 
 

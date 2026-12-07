@@ -487,7 +487,7 @@ def is_qwen35(cfg: dict) -> bool:
 def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_dtype: str = "fp16", force: bool = False,
                     q4: frozenset = frozenset()):
     """ringzero (M7): q4 = set of matrix roles written as Q4_0 (Q4_ROLES). Always v3: Q4 sets FLAG2_EXT_QUANT and the
-    descriptor reserved u32 (2-bit weight type per slot, 0 = Q8_0); an untied lm_head sets header u64 216 (0 = tied)."""
+    descriptor reserved u32 (2-bit weight type per slot, 0 = Q8_0); an untied lm_head sets header u64 112 (0 = tied), as upstream llm.asm."""
     t0 = time.time()
     use_fp16 = scale_dtype == "fp16"
     assert use_fp16 or not q4, "Q4_0 needs fp16 scales"
@@ -683,7 +683,7 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
         flags = (FLAG_TIED_EMB if tie_emb else 0) | FLAG_QK_NORM | (FLAG_FP16_SCALES if use_fp16 else 0)
         eos_1, eos_2 = (tids["im_end"], tids["endoftext"]) if is35 else (151645, 151643)  # <|im_end|>, <|endoftext|>
         header = struct.pack(
-            "<4sIIIIIIIIIffIIIIQQQQQQ16s",
+            "<4sIIIIIIIIIffIIIIQQQQQQQ8s",
             MAGIC,
             version,
             dim,
@@ -706,7 +706,8 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
             layer_stride,
             off_final_norm,
             file_size,
-            b"\x00" * 16,
+            off_lm_head,  # 112: untied lm_head (0 = tied to embed_tokens), as upstream llm.asm
+            b"\x00" * 8,
         )
         assert len(header) == 128
         # v3 extension (offsets 128..): layer table, type map, linear-attn dims, rotary, flags2
@@ -725,8 +726,6 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
             header += struct.pack("<10I", tids["endoftext"], tids["im_start"], tids["im_end"], tids["think_start"],
                                   tids["think_end"], tids["user"], tids["assistant"], tids["nl"], tids["nl2"],
                                   tids["argmax_limit"])
-        if off_lm_head:  # ringzero (M7): 216 u64 lm_head offset (0 = tied to embed_tokens)
-            header += b"\x00" * (216 - len(header)) + struct.pack("<Q", off_lm_head)
         header += b"\x00" * (HEADER_SIZE_V3 - len(header))
         assert len(header) == HEADER_SIZE_V3
         out.seek(0)
