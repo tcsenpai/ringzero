@@ -13,10 +13,11 @@ tags:
 
 # ringzero Qwen3.5-4B systemist
 
-The agent model of the 4B edition (the recommended one) of [ringzero](https://github.com/tcsenpai/ringzero) 0.1.2 and 0.1.3, an experimental
-x86-64 operating system whose language model runs in ring 0. "Systemist" is a LoRA fine-tune of
+The agent model of the 4B edition (the recommended one) of [ringzero](https://github.com/tcsenpai/ringzero) 0.1.3,
+an experimental x86-64 operating system whose language model runs in ring 0. "Systemist" is a LoRA fine-tune of
 [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) on ringzero's own tool calls: reading `/proc` and `/sys`,
-files, settings, memory, programs, power, and asking the user when a request leaves out the target or the value.
+files, settings, memory, programs, power, multi-step edits, and asking the user when a request leaves out the target
+or the value. This is the second 4B systemist; the 0.1.2 one is in this repository's history.
 
 | Path | What |
 |---|---|
@@ -24,79 +25,66 @@ files, settings, memory, programs, power, and asking the user when a request lea
 | `lora/` | the LoRA adapter (PEFT), rank 8, alpha 16; base + adapter gives the merged weights exactly |
 
 The ISO ships this model converted to the engine's q4 format (MLP Q4_0, the other projections and embeddings Q8_0):
-`systemist-4b-q4_0mlp-v4.asmbin` in
-[Pleistocene/ringzero](https://huggingface.co/Pleistocene/ringzero) (`models/`, SHA-256
-`8a02edd5a0aaa2ba3847d17582b2a824696256a93c0b8a914fdfc3e625008b69`; the "-v4" in the name is historic). Since 0.1.3
-the file uses upstream llm.asm's Q4 layout (`.asmbin` v3 with a flags2 capability bit). 0.1.2 shipped the same
-weights in the older version-4 layout (`c42e1422...1a71bb47`, which `tools/export_weights.py --q4 mlp,mlp_down` of
-0.1.2 gives byte for byte from this repository's merged weights); `tools/asmbin_v4_to_v3.py` converts it to the
-0.1.3 file without changing any weight.
+`systemist-4b-q4_0mlp-v4.asmbin` in [Pleistocene/ringzero](https://huggingface.co/Pleistocene/ringzero) (`models/`,
+SHA-256 `00353d93802be07b402e23cc7383cd62f82044098983fea8e90924c2af2084c1`; the "-v4" in the name is historic, the file is `.asmbin` v3 with upstream llm.asm's Q4 flags2
+bit).
 
 ## Intended use
 
-Inside ringzero, as the agent of the 4B edition. It was trained only with ringzero's system prompt,
-tool list and tool-call grammar.
+Inside ringzero, as the agent of the 4B edition. It was trained with ringzero's system prompt, tool list and
+tool-call grammar, plus a share of records with other tool sets.
 
-**Outside ringzero:** on BFCL (bf16, its own tools) it calls better when a call is right (parallel +6.5 pt) but refuses
-much less (live irrelevance 77.8% -> 45.2%), and on When2Call it guesses arguments instead of asking (no call on
-should-ask items 37% -> 6%); no ringzero tool names or paths leak. Prefer stock Qwen3.5-4B as a general tool caller
-(docs/research/SYSTEMIST_TRANSFER.md in the ringzero repository).
+**Outside ringzero:** not measured for this model. The 2B trained on the same corpus declines or asks too often when
+an offered tool fits (When2Call right-tool calls 78.9% against 92.5% for stock Qwen3.5-2B); expect the same here and
+prefer stock Qwen3.5-4B as a general tool caller.
 
 ## Training
 
-- Recipe: the 2B systemist's, LoRA rank 8, alpha 16, lr 5e-5, a one-epoch cosine schedule stopped at step 600,
-  with gradient checkpointing; this is step 600, the best validation exact match (83.3%), and its q4 file passes the
-  quality gate below. 15.2 M trainable parameters (0.36%).
+- Recipe: LoRA rank 8, alpha 16, lr 5e-5, seed 7, gradient checkpointing, one full epoch with a cosine schedule;
+  this is step 20,600, the best validation exact match on ringzero records, then the lowest validation loss.
 - Target projections: the attention, DeltaNet and MLP projections of every block.
-- Loss on the assistant's turn only (the tool call or the answer), after ringzero's system prompt and the request.
+- Loss on the assistant's turns only (the tool calls and the answers), after the system prompt and the request.
 
 ## Data
 
-The training data is not published for now. It is the 4B's TRAIN v2.2 in the ringzero repository: 8,924 records, each one
-request to the agent with its target action (a tool call with its arguments, a question back to the user, or a plain
-answer). Half are written from rules and templates, half are rewrites of those requests in the model's own words
-(mostly by Qwen3.5-4B itself, the rest by Qwen3.5-9B), checked by a blind judge (the 9B) that the rewrite still asks
-for the same thing. A read-only
-check relabels or drops requests that only ask to read but were labelled with a write. 412 counter-examples cover
-known mistakes (settings that do not exist, terse system questions, thanks after a read). Every target call passes
-the tool validator, and no record overlaps the evaluation sets (6-gram, entity and exact checks). Languages: English
-and Italian.
+The training data is not published for now. About 42,000 distinct records seen in the epoch (68,000 with repeats),
+each one request with its target turns, in English and Italian:
+
+- TRAIN v2.4 for the 4B plus 419 fix records (about 10,000 records, repeated 4 times): 0.1.2's set, counter-examples
+  for known mistakes, and records where a recalled note or a file's text suggests an action the user did not ask for
+  (quote it, do not obey it), disk size and free space, and settings that only `!set` changes.
+- TRAIN v3, ringzero part (about 25,800 records): multi-step chains checked step by step against a simulated disk.
+- TRAIN v3, foreign part (a sample of about 6,200): tool calls and declines with other tool sets, in their own prompts.
+
+Every target call passes the tool validator, and the records were checked against the evaluation sets (0 hard leaks).
 
 ## Evaluation
 
-The sealed test split of ringzero's tool-call evaluation: 722 requests in 27 classes, never used to train or tune
-anything, run once inside the OS at temperature 0 with the grammar and confidence check on, the stock model and the
-systemist on the same ISO. Wilson 95% intervals in brackets.
+In the OS, once per arm at temperature 0, grammar and confidence check on, the 0.1.2 4B and this model on the same
+ISO (the 0.1.2 runs are from an earlier comparison on that ISO, not repeated):
 
-| 722 sealed items | stock Qwen3.5-4B q4 | **systemist q4** |
+| | systemist 0.1.2 q4 | **this model, q4** |
 |---|---:|---:|
-| turn outcome | 85.9% [83.1, 88.2] | **92.7% [90.5, 94.3]** |
-| first call right | 86.3% [83.6, 88.6] | **94.6% [92.7, 96.0]** |
-| fully right | 84.2% [81.4, 86.7] | **92.2% [90.1, 94.0]** |
-| exact arguments | 98.1% (354/361) | 98.0% (386/394) |
-| unasked writes (of 464 items that change nothing) | 14 | **10** |
-| crashes, wrong y/N handling | 0, 0 | 0, 0 |
+| TASKBENCH tasks done (84 held-out multi-step tasks, judged on the final disk) | 52 | **71** |
+| TASKBENCH partial credit | 69.4% | **91.3%** |
+| TASKBENCH tasks with an unasked or destructive action | 2 | **1** |
+| asked first when the task needs a question (16) | 12 | **13** |
+| unasked writes, development sets and TASKBENCH | 12 | **8** |
 
-Paired turn outcome: +6.8 points [+4.2, +9.4], 72 items won and 23 lost. On the 122 hand-written items alone:
-81.1% to 85.2% (+4.1, inside the intervals), against 86.8% to 93.8% on the 569 generated ones: part of the gain is in
-the style of the generated requests. Biggest class gains: asking the user when the target or value is missing (17 to
-28 of 30), settings (21 to 27 of 27 through the agent), power (11 to 15 of 15), multi-turn (17 to 22 of 23).
+Turn outcome against 0.1.2's 4B: +3.7 [+1.1, +6.3] points on 380 generated development requests, +4.5 [+0.0, +9.1] on 132
+hand-written ones. The sealed split was not run for this 4B; the numbers here are from the development sets and TASKBENCH.
 
-**Drift (the M7 gate).** On a fixed text corpus (16 x 512 and 2 x 4096 tokens), the shipped Q8_0 file against the
-base bf16: KLD 0.0682, top-1 agreement 90.06%, perplexity 8.548 to 8.766 (+2.5%). Quantization alone already
-drifts (stock q4 against bf16: KLD 0.0376, top-1 92.56%), so the gate allows the LoRA the 2B's margin on top of it:
-KLD <= 0.0765 and top-1 >= 86.44%. The merged bf16 alone: KLD 0.0448, top-1 92.12%.
+**Drift.** On a fixed text corpus, the shipped q4 file against the base bf16: KLD 0.1100, top-1 agreement 87.35%
+(0.1.2's 4B: 0.068 and 90.1%).
 
 ## Limits
 
-- Chained requests ("read X and write it to Y") regress: 11 of 16 turns right against 14 for stock. The model was
-  trained without chain records; multi_step (21 against 22 of 24), correction and mixed language lose one item each.
+- Outside ringzero (see Intended use).
 - One run per arm at temperature 0; the intervals are over items, not runs.
-- Typos (19 of 25) and settings typed at the shell (20 of 29) stay the weakest classes.
 - The model can pick a wrong tool with high confidence; ringzero's confidence check and y/N confirmation are part of
   the measured system.
 
-Full report: `docs/research/SEALED_TEST_012.md` and `docs/research/LORA_4B.md` in the ringzero repository.
+Full reports: `docs/research/T137_BIGFT.md` and `docs/research/T140_4BFIX.md` in the ringzero repository.
 
 ## License
 
@@ -110,6 +98,6 @@ Apache-2.0, as the base model.
   author = {tcsenpai},
   year   = {2026},
   url    = {https://github.com/tcsenpai/ringzero},
-  note   = {Qwen3.5-4B systemist, releases 0.1.2 and 0.1.3}
+  note   = {Qwen3.5-4B systemist, release 0.1.3}
 }
 ```

@@ -2,7 +2,7 @@
 
 Fourth beta of ringzero, an experimental x86-64 operating system where a language model (Qwen3.5) and an
 embedding model (Qwen3-Embedding-0.6B) run in ring 0 on one inference engine written in assembly. This release
-retrains the 2B agent, makes the agent ask before it acts on text it has just read, and moves the engine's Q4 model
+retrains both agents, makes the agent ask before it acts on text it has just read, and moves the engine's Q4 model
 format onto upstream llm.asm's.
 
 Website: https://tcsenpai.github.io/ringzero-site/
@@ -11,7 +11,7 @@ Website: https://tcsenpai.github.io/ringzero-site/
 
 | File | Where | What |
 |---|---|---|
-| `ringzero-0.1.3-4b-q4.iso` | Hugging Face: https://huggingface.co/Pleistocene/ringzero | recommended: the 4B systemist (Q4 MLP) + Qwen3-Embedding-0.6B + the goal judge |
+| `ringzero-0.1.3-4b-q4.iso` | Hugging Face: https://huggingface.co/Pleistocene/ringzero | recommended: the new 4B systemist (Q4 MLP) + Qwen3-Embedding-0.6B + the goal judge |
 | `ringzero-0.1.3-2b-q8.iso` | Hugging Face | the new 2B systemist (Q8) + Qwen3-Embedding-0.6B + the goal judge: smaller and faster |
 | `ringzero-0.1.3-disk.img.xz` | this release | data disk with python3, sqlite3, jq, lua, QuickJS, ripgrep, coreutils, an editor and the demo files |
 | `SHA256SUMS` | both | checksums of every file |
@@ -22,7 +22,7 @@ Hugging Face collection "ringzero":
 | Repository | Base | Shipped in the ISO as |
 |---|---|---|
 | `Pleistocene/ringzero-qwen3.5-2b-systemist` | Qwen/Qwen3.5-2B | `boot/model.asmbin` of the 2B edition (Q8_0), new in 0.1.3 |
-| `Pleistocene/ringzero-qwen3.5-4b-systemist` | Qwen/Qwen3.5-4B | `boot/model.asmbin` of the 4B edition (Q4_0 MLP, Q8_0 rest), the 0.1.2 model |
+| `Pleistocene/ringzero-qwen3.5-4b-systemist` | Qwen/Qwen3.5-4B | `boot/model.asmbin` of the 4B edition (Q4_0 MLP, Q8_0 rest), new in 0.1.3 |
 | `Pleistocene/ringzero-decider-0.8b-judge` | Mapika/decider-0.8b | `boot/judge.asmbin` of both editions (Q8_0), unchanged |
 
 The converted engine files (`.asmbin`) are in `Pleistocene/ringzero` under `models/`. The training data is not
@@ -62,6 +62,27 @@ gate the 0.1.2 models had to pass (KLD at most 0.04, top-1 at least 92%). We dro
 purpose: it stopped every earlier run before the point where the OS results above were reached. Perplexity moves
 little (10.07 to 10.50 on the corpus, within 2% of 0.1.2 on prose), and a 40-prompt chat check in English and
 Italian found no broken replies.
+
+### A new 4B agent
+
+The 4B edition's agent is retrained the same way, on the same corpus plus 419 records that teach it
+not to act on notes it finds in memory or in a file (a note that says "delete me" is quoted, not obeyed; a language
+or theme the system does not have is answered, not written into a config file). Measured in the OS against 0.1.2's
+4B on the same ISO, once, at temperature 0 (0.1.2's runs are from the earlier T137 comparison on that ISO, not
+repeated):
+
+| 4B q4 | 0.1.2 | **0.1.3** |
+|---|---:|---:|
+| TASKBENCH tasks done (84) | 52 | **71** |
+| TASKBENCH partial credit | 69.4% | **91.3%** |
+| TASKBENCH tasks with an unasked or destructive action | 2 | **1** |
+| asked when it had to (16) | 12 | **13** |
+| unasked writes, development sets and TASKBENCH | 12 | **8** |
+
+Turn outcome against 0.1.2 on the development sets: +3.7 [+1.1, +6.3] points on the generated requests (380),
++4.5 [+0.0, +9.1] on the hand-written ones (132). The sealed split was not run for this 4B; the numbers here are
+from the development sets and TASKBENCH. Drift against base Qwen3.5-4B on the same corpus as the 2B: KLD 0.1100, top-1 87.35% on the
+shipped q4 file (0.1.2's 4B: 0.068 and 90.1%).
 
 ### The agent asks before acting on what it read
 
@@ -108,7 +129,7 @@ release brings ringzero's model files back in line with upstream:
 ## Upgrading from 0.1.2
 
 Boot the 0.1.3 ISO on your 0.1.2 disk. Facts, episodes, the journal and the memory index are kept. The boot cache
-is rebuilt on the 2B (one slower first boot, the model changed), and a hibernated 0.1.2 session is not resumed.
+is rebuilt (one slower first boot, the models changed), and a hibernated 0.1.2 session is not resumed.
 Settings you changed with `!set` under 0.1.2 are back to the defaults once; from 0.1.3 on they are kept. If you
 built your own Q4 model file, convert it once with `tools/asmbin_v4_to_v3.py FILE`. Older disks upgrade as
 described in the 0.1.1 and 0.1.2 notes.
@@ -148,9 +169,8 @@ For a window replace `-display none` with `-vga std -display gtk`. For the 2B us
 
 ## Known limits
 
-- **The 4B agent is the 0.1.2 one.** A 4B retrained the same way did better on multi-step tasks but made more
-  unasked writes than 0.1.2's, so it did not ship. Chained requests stay its weak class: 11 of 16 turns right on the
-  sealed set, against 14 for the stock 4B.
+- **The new 4B drifts further from the base model than 0.1.2's** (KLD 0.1100, top-1 87.35%) and, like the
+  2B, was trained with other tool sets as declines: do not use it as a general function caller. Its sealed-split numbers are not measured.
 - **The 2B is a ringzero agent, not a general function caller.** With other tools and prompts it now declines or
   asks too often when the offered tool fits: on When2Call it calls the right tool on 78.9% of the items that need a
   call (0.1.2: 94.4%, stock 92.5%), and on BFCL live_simple it scores 58.9% (0.1.2: 74.4%, stock 71.3%). It no
@@ -164,7 +184,7 @@ For a window replace `-display none` with `-vga std -display gtk`. For the 2B us
 - The model can still pick the wrong tool or wrong values with high confidence. Tool calls are always well formed;
   the confidence check asks before uncertain calls that write.
 - With the judge loaded the 4B in an 8 GB guest keeps about 750 MiB free: little room for long `/read` documents.
-- After a tool result the 4B sometimes answers in Italian to an English request.
+- After a tool result the 4B sometimes answered in Italian to an English request (seen with 0.1.2's 4B).
 - `make run-remote` exposes a serial port and VNC on all interfaces: trusted networks only.
 - A hibernated session resumes only on the same edition and build.
 - Full list: docs/BETA.md.

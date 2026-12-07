@@ -9,7 +9,7 @@ disk image, and the model can be wrong.
 
 | File | Edition (boot banner) | Model | Guest RAM | Decode |
 |---|---|---|---:|---:|
-| `ringzero-0.1.3-4b-q4.iso` | `ringzero Qwen35@4b.q4-Qwen3@0.6b` | Qwen3.5-4B systemist (our tool-call fine-tune), MLP in Q4_0, the rest Q8_0 (**recommended**: best tool use) | 8G | about 20 tok/s |
+| `ringzero-0.1.3-4b-q4.iso` | `ringzero Qwen35@4b.q4-Qwen3@0.6b` | Qwen3.5-4B systemist (our tool-call fine-tune, new in 0.1.3), MLP in Q4_0, the rest Q8_0 (**recommended**: best tool use) | 8G | about 20 tok/s |
 | `ringzero-0.1.3-2b-q8.iso` | `ringzero Qwen35@2b-Qwen3@0.6b` | Qwen3.5-2B systemist Q8_0, new in 0.1.3 (faster, weaker tool use) | 6G | about 34 tok/s |
 | `disk.img` | - | the data disk for either ISO: 512 MiB FAT32 with python3, sqlite3, jq, lua, qjs, rg, coreutils, kibi in `/bin`, CPython's library in `/lib/python3.15`, the demo inputs in `/demo` | - | - |
 
@@ -126,8 +126,8 @@ make beta                                    # build/beta: both ISOs, disk.img, 
   on a trusted network only.
 - A hibernation image resumes only on the same edition (model, prompt and engine); another ISO boots fresh.
 - Files written by the agent's tools are at most 64 KiB; `cat` returns at most 8 KiB.
-- The 4B systemist (0.1.2, unchanged in 0.1.3) does worse than the stock weights on chained requests ("read X and
-  write it to Y"): 11 of 16 turns right against 14. The 0.1.3 2B gets 15 of 16.
+- The 0.1.3 4B systemist finishes 71 of 84 TASKBENCH tasks (0.1.2's 4B: 52); it drifts more from the base
+  model (KLD 0.1100, top-1 87.35%). The 0.1.3 2B gets 15 of 16 chained requests right.
 - The 0.1.3 2B is a ringzero agent, not a general function caller: with other tools and prompts it declines or asks
   too often when the offered tool fits (When2Call right-tool calls 78.9%, stock 92.5%; BFCL live_simple 58.9%, stock
   71.3%), while it rarely calls a tool that does not fit (BFCL irrelevance 95.0%). Its general text drifts more from

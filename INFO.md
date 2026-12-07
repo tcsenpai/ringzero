@@ -6,7 +6,7 @@ to it on the same engine for a memory index. The inference engine is the NASM
 assembly from [llm.asm](https://github.com/alesha-pro/llm.asm) by Alexey Fateev (alesha-pro), taken via our fork [tcsenpai/llm.asm](https://github.com/tcsenpai/llm.asm) (branch `qwen35-kernel`, which adds Qwen3.5), linked
 into the kernel as objects.
 
-Status: release 0.1.3 beta (a new 2B systemist agent, prompt-injection guards on writes, the goal judge shipped off), **M4.8 multi-stream decode and document states** (with M4.7 constrained tool calls and hibernation, M5 MicroPython and M5b WASI; edition "ringzero Qwen35@2b-Qwen3@0.6b", tag Think Twice). Boots under BIOS and UEFI, runs the APs in the engine's
+Status: release 0.1.3 beta (new 2B and 4B systemist agents, prompt-injection guards on writes, the goal judge shipped off), **M4.8 multi-stream decode and document states** (with M4.7 constrained tool calls and hibernation, M5 MicroPython and M5b WASI; edition "ringzero Qwen35@2b-Qwen3@0.6b", tag Think Twice). Boots under BIOS and UEFI, runs the APs in the engine's
 worker loop, passes the Qwen3.5-2B golden self-test, then serves a shell on COM1 (and PS/2, layouts
 `it`/`us`). Plain text talks to the system agent: the model calls kernel tools (memory, CPU, cores, log,
 uptime, settings, poweroff/reboot with confirmation) in its native tool format, up to 10 tool rounds per question

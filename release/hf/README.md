@@ -42,8 +42,7 @@ standard format (merged safetensors and the LoRA adapter) are in their own repos
 
 Current release: 0.1.3 "Think Twice" (beta). Both editions ship the systemist tool-call fine-tunes of Qwen3.5
 and the goal judge, off by default (`!set judge on`). 0.1.3 has a new 2B systemist (sealed test, turn outcome:
-stock 73.1%, 0.1.2 88.5%, 0.1.3 94.5%); the 4B systemist is 0.1.2's (85.9% to 92.7%), in the engine's current Q4
-format. The 0.1.2 (`ringzero-0.1.2-*.iso`), 0.1.1 (`ringzero-0.1.1-*.iso`) and 0.1.0 (`ringzero-beta-*.iso`)
+stock 73.1%, 0.1.2 88.5%, 0.1.3 94.5%); the 4B systemist is new too (71 of 84 TASKBENCH tasks done (0.1.2's 4B: 52)). The 0.1.2 (`ringzero-0.1.2-*.iso`), 0.1.1 (`ringzero-0.1.1-*.iso`) and 0.1.0 (`ringzero-beta-*.iso`)
 images stay in this repository; their checksums are on the GitHub releases v0.1.2, v0.1.1 and v0.1.0-beta.
 
 Engine files (`.asmbin`, the format the kernel loads; `make iso MODEL=path` boots any of them):

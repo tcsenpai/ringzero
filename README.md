@@ -120,7 +120,7 @@ turn right far more often than the stock weights:
 
 | Edition | Agent model | Turn outcome, stock -> systemist | Weights |
 |---|---|---:|---|
-| 4B q4 | Qwen3.5-4B systemist | 85.9% -> 92.7% | [ringzero-qwen3.5-4b-systemist](https://huggingface.co/Pleistocene/ringzero-qwen3.5-4b-systemist) |
+| 4B q4 | Qwen3.5-4B systemist (new in 0.1.3) | 85.9% -> 92.7% (0.1.2 model; 0.1.3: release notes) | [ringzero-qwen3.5-4b-systemist](https://huggingface.co/Pleistocene/ringzero-qwen3.5-4b-systemist) |
 | 2B q8 | Qwen3.5-2B systemist (new in 0.1.3) | 73.1% -> 94.5% | [ringzero-qwen3.5-2b-systemist](https://huggingface.co/Pleistocene/ringzero-qwen3.5-2b-systemist) |
 | both | decider-0.8b goal judge | off by default | [ringzero-decider-0.8b-judge](https://huggingface.co/Pleistocene/ringzero-decider-0.8b-judge) |
 
