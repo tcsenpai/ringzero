@@ -657,6 +657,18 @@ Memory index, from the shell:
 /index dim 256                           # Matryoshka dim (multiple of 128, empty index only); /index clear
 ```
 
+### Experimental GPU build (GPU=1, T166)
+
+`make iso GPU=1 MANUAL_VECTORS=0 GSP_FIRMWARE=... NVIDIA_SRC=... GGUF=...` adds an NVIDIA Ampere (GA10x, SM86)
+engine: upstream llm.asm's bare-metal driver boots GSP-RM 610.43.02 from the `gsp.bin` module and its Qwen3.5 GPU
+engine runs the `model.gguf` module. Test builds only: the firmware, NVIDIA's booter blobs and the GGUF stay
+build-local and never go into a release. Kernel command line (`GPU_CMDLINE=`): `gpu=off`, `gpu=probe`,
+`gpu.poweroff`. Files: `/proc/driver/nvidia/information`, `/proc/driver/nvidia/log` (driver output), and
+`/sys/module/nvidia/parameters/enable` (`echo Y > ...` runs single-turn generation, `/gen` and the bench, on the
+GPU; the agent stays on the CPU engine). The boot check compares the two engines (prefill logits cosine, 16 greedy
+tokens on five prompts) and prints the GPU decode speed. Without a card or without the firmware module the kernel
+says why and boots on the CPU engine. Measurements and limits: docs/research/GPU_A1.md.
+
 ### Releases
 
 Versions are 0.1.N (`kernel/Cargo.toml`: the banner, `/proc/version` and `/etc/os-release` read it; the channel

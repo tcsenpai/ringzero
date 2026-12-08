@@ -145,6 +145,10 @@ def read_tensor_f32(f, hdr, data_offset: int, name: str, r0: int = 0, r1: int = 
     return np.frombuffer(raw, dtype=np.float16).astype(np.float32).reshape(shape)
 
 
+# ringzero (T166): Q8_0 rounding, "rint" (default, unchanged) or "llamacpp" (--q8-round llamacpp)
+Q8_ROUND = "rint"
+
+
 def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> bytes:
     """Quantize [M, K] float32 matrix into per-row split Q8_0 bytes."""
     assert w.ndim == 2
@@ -154,7 +158,16 @@ def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> 
     blocks = w.reshape(M, nb, 32).astype(np.float32, copy=False)
     amax = np.max(np.abs(blocks), axis=2)  # [M, nb]
     scale_f32 = np.where(amax > 0.0, amax / np.float32(127.0), np.float32(0.0)).astype(np.float32)
-    if scale_dtype == "fp16":
+    if scale_dtype == "fp16" and Q8_ROUND == "llamacpp":
+        # ringzero (T166): llama.cpp's quantize_row_q8_0_ref (x * 1/d with d in fp32, round half away from zero), so the
+        # CPU engine runs the same int8 values as a llama.cpp Q8_0 GGUF of the same checkpoint (the GPU engine's file)
+        scale_f16 = scale_f32.astype(np.float16)
+        inv_scale = np.where(scale_f32 > 0.0, np.float32(1.0) / scale_f32, np.float32(0.0)).astype(np.float32)
+        x = blocks * inv_scale[:, :, None]
+        q = np.clip(np.sign(x) * np.floor(np.abs(x) + np.float32(0.5)), -127, 127).astype(np.int8)
+        s_bytes = scale_f16.astype("<f2").view(np.uint8).reshape(M, nb * 2)
+        scale_bytes_per_block = 2
+    elif scale_dtype == "fp16":
         scale_f16 = scale_f32.astype(np.float16)
         scale_eff = scale_f16.astype(np.float32)
         inv_scale = np.where(scale_eff > 0.0, np.float32(1.0) / scale_eff, np.float32(0.0)).astype(np.float32)
@@ -753,7 +766,11 @@ def main():
     ap.add_argument("--v3", action="store_true", help="ringzero: write a Qwen3 checkpoint as v3 (for the QWEN35 kernel build)")
     ap.add_argument("--q4", default="", help="ringzero (M7): Q4_0 matrix roles, comma list of " + ",".join(Q4_ROLES) +
                     " or 'all' (embeddings and lm_head stay Q8_0, small tensors f32); writes .asmbin v3 with flags2 HDR3_F2_EXT_QUANT")
+    ap.add_argument("--q8-round", choices=["rint", "llamacpp"], default="rint",
+                    help="ringzero (T166): Q8_0 rounding; llamacpp matches a llama.cpp Q8_0 GGUF bit for bit")
     args = ap.parse_args()
+    global Q8_ROUND
+    Q8_ROUND = args.q8_round
     q4 = frozenset(Q4_ROLES if args.q4 == "all" else [r for r in args.q4.split(",") if r])
     assert q4 <= set(Q4_ROLES), f"unknown --q4 roles {sorted(q4 - set(Q4_ROLES))}"
     with open(os.path.join(args.model_dir, "config.json"), "r") as f:
