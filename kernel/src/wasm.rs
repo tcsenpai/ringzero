@@ -101,6 +101,7 @@ fn out(b: &[u8]) {
 
 /// True once the run must stop (Ctrl-C or past the deadline). Input is polled every 10 ms (a port read is a VM exit).
 fn stop() -> bool {
+    crate::net::tick();
     let now = smp::rdtsc();
     unsafe {
         if WHY == Why::None && now >= NEXT_POLL {
@@ -156,6 +157,7 @@ enum Fd {
     File(OpenFile),
     Dev(u8, u64),   // T55: /dev/null (b'n'), zero, urandom and random (b'r'), vda (b'v'): kind, read position
     Power,          // T55: /sys/power/state opened for writing
+    Sock(alloc::boxed::Box<dyn crate::http::Conn>), // E8: /dev/tcp/HOST/PORT, /dev/tls/HOST/PORT (bash's convention)
 }
 
 struct Host {
@@ -520,6 +522,10 @@ fn fd_write(c: &mut C, fd: i32, iov: u32, n: u32, nw: u32, off: Option<u64>) -> 
             Some(f.path.clone())
         }
         Fd::Dev(k, _) if *k != b'v' => None, // null, zero, random: accepted and discarded
+        Fd::Sock(c) => {
+            c.write_all(&data).map_err(|_| IO)?;
+            None
+        }
         Fd::Power => {
             // T55: a program the agent runs asks first, like the poweroff tool; a shell run is the human
             if !tty && !shell::confirm("\n[agent] a program wants to HIBERNATE and power off the machine (disk to /sys/power/state). Proceed?") {
@@ -584,6 +590,17 @@ fn fd_read(c: &mut C, fd: i32, iov: u32, n: u32, nr: u32, off: Option<u64>) -> R
         }
         Ok(Fd::Dir(..)) => Err(ISDIR),
         Ok(Fd::Con | Fd::Power) => Err(BADF),
+        Ok(Fd::Sock(c)) => {
+            let mut buf = vec![0u8; want.min(64 << 10)];
+            match c.read(&mut buf) {
+                Ok(k) => scatter(m, iov, n, &buf[..k]).map(|_| k),
+                Err(_) if crate::net::take_intr() => {
+                    unsafe { WHY = Why::Intr };
+                    return Err(Error::new("interrupted while reading a network connection"));
+                }
+                Err(_) => Err(IO),
+            }
+        }
     };
     Ok(r.and_then(|k| w32(m, nr, k as u32)))
 }
@@ -645,6 +662,7 @@ fn fd_fdstat_get(c: &mut C, fd: i32, p: u32) -> R {
         Fd::File(f) => (4, f.append as u8, RIGHTS),
         Fd::Dev(k, _) => (if *k == b'v' { 1 } else { 2 }, 0, RIGHTS),
         Fd::Power => (4, 0, RIGHTS),
+        Fd::Sock(_) => (6, 0, RIGHTS & !(SEEK | TELL)), // socket stream
     };
     let mut b = [0u8; 24];
     b[0] = ft;
@@ -660,6 +678,7 @@ fn fd_filestat_get(c: &mut C, fd: i32, p: u32) -> R {
         Fd::Null | Fd::Con | Fd::Tty(_) => filestat(m, p, 2, 0, 0),
         Fd::Dev(k, _) => filestat(m, p, if *k == b'v' { 1 } else { 2 }, if *k == b'v' { crate::blk::size().unwrap_or(0) } else { 0 }, 0),
         Fd::Power => filestat(m, p, 4, 5, 0),
+        Fd::Sock(_) => filestat(m, p, 6, 0, 0),
         Fd::Dir(path, _) | Fd::File(OpenFile { path, .. }) => {
             let path = path.clone();
             stat_path(m, p, &path)
@@ -721,6 +740,25 @@ fn fd_readdir(c: &mut C, fd: i32, buf: u32, len: u32, cookie: u64, used: u32) ->
 }
 
 #[allow(clippy::too_many_arguments)]
+/// E8: open /dev/tcp/HOST/PORT or /dev/tls/HOST/PORT (r is the path inside /dev). A program the agent runs asks
+/// y/N first, as before its first change.
+fn sock_open(h: &mut Host, r: &str) -> R<Fd> {
+    let mut it = r.split('/');
+    let (kind, host, port) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().and_then(|p| p.parse::<u16>().ok()));
+    let (Some(port), None) = (port, it.next()) else { return Err(NOENT) };
+    if host.is_empty() {
+        return Err(NOENT);
+    }
+    h.may_change(|| format!("open a network connection to {}:{}{}", host, port, if kind == "tls" { " (TLS)" } else { "" }))?;
+    let ip = crate::net::resolve(host, 5000).map_err(|_| NOENT)?;
+    let tcp = crate::net::Tcp::connect(ip, port, 10_000).map_err(|_| IO)?;
+    Ok(Fd::Sock(if kind == "tls" {
+        alloc::boxed::Box::new(crate::tls::Tls::new(tcp, host).map_err(|_| IO)?)
+    } else {
+        alloc::boxed::Box::new(tcp)
+    }))
+}
+
 fn path_open(c: &mut C, dirfd: i32, pp: u32, pl: u32, oflags: i32, rights: u64, fdflags: i32, fdp: u32) -> R {
     let (m, h) = mh(c)?;
     let path = h.resolve(dirfd, guest_str(m, pp, pl)?)?;
@@ -738,6 +776,7 @@ fn path_open(c: &mut C, dirfd: i32, pp: u32, pl: u32, oflags: i32, rights: u64, 
             "random" | "urandom" => Fd::Dev(b'r', 0),
             "vda" if write => return Err(ROFS),
             "vda" if crate::blk::size().is_some() => Fd::Dev(b'v', 0),
+            _ if r.starts_with("tcp/") || r.starts_with("tls/") => sock_open(h, r)?, // E8
             _ if creat => return Err(ROFS),
             _ => return Err(NOENT),
         }),

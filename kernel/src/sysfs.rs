@@ -19,6 +19,10 @@ fn nodes() -> Vec<String> {
     let mut v: Vec<String> = ["class/", "class/block/", "bus/", "bus/pci/", "bus/pci/devices/", "devices/", "devices/system/",
         "devices/system/cpu/", "devices/system/cpu/online", "devices/system/cpu/possible", "devices/system/cpu/inference",
         "power/", POWER].iter().map(|s| String::from(*s)).collect();
+    if crate::net::present() {
+        v.extend(["class/net/", "class/net/eth0/", "class/net/eth0/statistics/"].map(String::from));
+        v.extend(crate::net::SYS_KEYS.iter().map(|k| format!("class/net/eth0/{}", k)));
+    }
     if crate::blk::location().is_some() {
         v.extend(["class/block/vda/", "class/block/vda/size", "class/block/vda/ro", "class/block/vda/device"].map(String::from));
     }
@@ -70,6 +74,7 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
             let (d, f, _) = crate::blk::location()?;
             addr(d, f)
         }
+        _ if r.starts_with("class/net/eth0/") => crate::net::sys_eth0(&r["class/net/eth0/".len()..])?,
         _ => {
             if let Some(n) = r.strip_prefix("devices/system/cpu/cpu").and_then(|x| x.strip_suffix("/role")) {
                 let i: u64 = n.parse().ok().filter(|&i| i < cpus)?;

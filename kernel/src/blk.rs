@@ -50,7 +50,7 @@ const BOUNCE: usize = 256 << 10; // > the largest request (64 KiB) + header + st
 static mut BOUNCE_BASE: usize = 0;
 static mut BOUNCE_OFF: usize = 0;
 
-fn arena_pages(pages: usize) -> usize {
+pub(crate) fn arena_pages(pages: usize) -> usize {
     let p = crate::mem::sys_mmap_anon(((pages + 1) * PAGE_SIZE) as u64) as usize;
     assert!((p as i64) > 0, "virtio: arena full");
     (p + PAGE_SIZE - 1) & !(PAGE_SIZE - 1)

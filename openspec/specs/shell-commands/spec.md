@@ -274,6 +274,10 @@ Source: kernel/src/shell.rs CMDS, help; tools/spec_gen.py
 | `!rm` | `-r` | `[-r] PATH` | delete a file, or a directory with -r (asks y/N) |
 | `!df` |  |  | disk size and free space |
 | `!sync` |  |  | flush the disk (poweroff and reboot do it too) |
+| `!ip` | `addr` `route` | `[addr\|route]` | network: address, gateway and DNS from DHCP |
+| `!ping` |  | `HOST [-c N]` | ICMP echo, N times (4) |
+| `!host` |  | `NAME` | look a name up in DNS |
+| `!curl` | `-L` `-I` `-o` | `[-L] [-I] [-o PATH] URL` | HTTP or HTTPS GET: print the body, or save it with -o (-L follows redirects, -I headers only) |
 | `!py` | `-f` | `CODE \| -f PATH` | run MicroPython (one line echoes values; 10 s budget, Ctrl-C stops it) |
 | `!wasm` |  | `PATH\|NAME [ARGS] [< FILE]` | run a WASI program (NAME = /bin/NAME.wasm, else a coreutils tool; 60 s budget, Ctrl-C stops it) |
 | `!run` |  | `NAME [ARGS] [< FILE]` | same as !wasm |

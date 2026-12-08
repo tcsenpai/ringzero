@@ -17,6 +17,13 @@ noto-sans-mono-bitmap = { version = "0.4.0", default-features = false, features 
 spin = "0.10.0"
 linked_list_allocator = "0.10.6"
 virtio-drivers = { version = "0.13.0", default-features = false }
+# E8 network stack: IPv4, DHCP, DNS, ICMP, TCP, UDP over virtio-net
+smoltcp = { version = "0.14.0", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "proto-dns", "socket-tcp", "socket-udp", "socket-icmp", "socket-dhcpv4", "socket-dns"] }
+# E8 TLS (https): rustls without std, pure-Rust crypto (SIMD backends off by --cfg in .cargo/config.toml), Mozilla roots
+rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }
+webpki-roots = "1"
+getrandom = { version = "0.2", features = ["custom"] }
 # 0.4 (unreleased on crates.io): its own no_std IO traits; 0.3.6 needs the dead core_io crate
 # M5b WASI runtime: interpreter, no_std + alloc (libm: float ops without std). portable-dispatch: on this
 # target the default tail-call dispatch compiles to real calls (stack args), one native frame per wasm op;

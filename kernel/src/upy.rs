@@ -93,6 +93,7 @@ pub fn on_stack(mut f: &mut dyn FnMut()) {
 /// 0 go on, 1 raise KeyboardInterrupt, 2 abort the run (glue.c upy_poll).
 #[unsafe(no_mangle)]
 extern "C" fn upy_check() -> i32 {
+    crate::net::tick();
     let now = smp::rdtsc();
     unsafe {
         if now >= NEXT_POLL {

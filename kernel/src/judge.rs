@@ -159,6 +159,7 @@ fn letters(toks: &[u32], batched: bool) -> [f32; 5] {
             }
         }
         p += c.len() as u64;
+        crate::net::tick();
     }
     let lg = ctx(CTX_BUF_LOGITS) as *const f32;
     core::array::from_fn(|i| unsafe { *lg.add(LETTERS[i]) })

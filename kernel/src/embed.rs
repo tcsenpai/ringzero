@@ -157,6 +157,7 @@ pub fn resume(job: u64, dim: usize, out: &mut [f32], mut stop: impl FnMut() -> b
                 break;
             }
             unsafe { transformer_forward(toks[i], i as u64, 0) };
+            crate::net::tick();
             i += 1;
         }
         unsafe { NEXT = i };

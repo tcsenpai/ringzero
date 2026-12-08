@@ -206,6 +206,7 @@ pub fn start(mp: &MpResponse) -> u64 {
 
 /// BSP idle: sleep until the next interrupt or ~1 ms (TSC deadline), else just pause.
 pub fn idle_wait() {
+    crate::net::tick();
     if DEADLINE.load(Relaxed) {
         unsafe {
             wrmsr(0x6E0, rdtsc() + us_to_tsc(1000));

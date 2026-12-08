@@ -60,6 +60,11 @@ fn map(phys: u64, len: u64, flags: u64) {
     unsafe { asm!("mov {0}, cr3", "mov cr3, {0}", inout(reg) cr3 => _, options(nostack)) };
 }
 
+/// True if [a, a+len) lies in the identity-mapped arena (phys == virt), so a device can DMA to it.
+pub fn in_arena(a: u64, len: u64) -> bool {
+    a >= ARENA_BASE.load(Relaxed) && a + len <= ARENA_END.load(Relaxed)
+}
+
 /// Arena = largest usable region. Must run before the APs start (they share this CR3, no shootdown).
 /// T112: the region's last fault::AREA bytes (rounded down to 2 MiB) stay out of the arena: the fault dump's RAM copy.
 pub fn init(hhdm: u64, phys: u64, len: u64) {

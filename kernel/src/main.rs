@@ -27,6 +27,9 @@ mod llm;
 mod multi; // M4.8a multi-stream decode
 mod log;
 mod mem;
+mod net; // E8 virtio-net + smoltcp
+mod http; // E8 HTTP/1.1 client, !curl
+mod tls; // E8 https (rustls)
 mod memidx;
 mod memrank; // T72 design A ranking rules
 mod mstore;
@@ -356,6 +359,7 @@ extern "C" fn kmain() -> ! {
     mem::heap_init();
     klog!(b'I', "mem:  kernel heap {} MiB (linked_list_allocator, from the arena)", mem::HEAP_BYTES >> 20);
     fs::init();
+    net::init(); // E8: virtio-net + DHCP (no NIC: one log line)
     fault::boot_save(); // T112: a fault dump the previous boot left in RAM goes to /var/lib/ringzero/crash/last.txt
     upy::init(); // M5: MicroPython heap + stack, before the snapshot pool takes the arena
     wasm::init(); // M5b: the wasm memory slot, same reason
@@ -366,6 +370,7 @@ extern "C" fn kmain() -> ! {
     klog!(b'I', "fault: stack guard pages: boot stack {}, run stack {}, {} AP stacks; exceptions on per-CPU IST stacks",
         if gb { "yes" } else { "no" }, if gr { "yes" } else { "no" }, ga);
     klog!(b'I', "proc: /proc path table self-test {}", if procfs::selftest() { "PASS" } else { "FAIL" });
+    klog!(b'I', "http: URL parser and chunked decoder self-test {}", if http::selftest() { "PASS" } else { "FAIL" });
 
     // ---- engine ABI test, model, golden self-test, REPL ----
     let ok = engine::selftest();

@@ -145,6 +145,7 @@ pub fn forward(t: &[u32], pos0: u64, logits: bool) {
             }
         }
         p += c.len() as u64;
+        crate::net::tick(); // E8: keep the network alive through a long prompt
     }
 }
 
@@ -253,6 +254,7 @@ fn run(prompt: &[u8], o: &Opts) -> Stats {
             break;
         }
         unsafe { transformer_forward(next as u32, pos, 1) };
+        crate::net::tick();
         pos += 1;
         next = pick_next();
     }
@@ -459,6 +461,7 @@ pub fn bench_fill(n: u64) {
             break;
         }
         unsafe { transformer_forward(next as u32, pos, 1) };
+        crate::net::tick();
         pos += 1;
         next = pick_next();
     }
@@ -638,6 +641,7 @@ pub fn fwd(t: u32, pos: u64, logits: i32) {
         *r = t;
     }
     unsafe { transformer_forward(t, pos, logits) };
+    crate::net::tick(); // E8: once per decoded token, as upstream's token callback
 }
 
 /// fwd() for a block of prompt tokens: recorded in REC, then forward() (batched).
@@ -775,6 +779,7 @@ fn fwd_verify(t: &[u32], pos: u64, lg0: usize) {
         pf_lg0 = lg0 as u64;
         transformer_prefill(t.as_ptr(), t.len() as u64, pos, 2);
     }
+    crate::net::tick();
 }
 
 /// M4.8a: a generate() pass over t at pos (recorded in REC) with the background stream's row appended when one is

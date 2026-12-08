@@ -8,7 +8,8 @@ use core::fmt::Write;
 use core::sync::atomic::Ordering::Relaxed;
 
 /// Every entry under /proc; a trailing '/' is a directory.
-const ENTRIES: [&str; 11] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "bus/", "bus/pci/", "bus/pci/devices"];
+const ENTRIES: [&str; 14] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "bus/", "bus/pci/", "bus/pci/devices",
+    "net/", "net/dev", "net/route"];
 
 /// (is_dir, size) of a path inside /proc ("" = /proc), or None if it does not exist.
 pub fn entry(r: &str) -> Option<(bool, u64)> {
@@ -49,6 +50,8 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
         "devices" => devices(&mut o),
         "judge" => crate::judge::proc(&mut o), // T109: the goal judge's switch and its last verdicts
         "bus/pci/devices" => pci(&mut o),
+        "net/dev" => crate::net::proc_dev(&mut o), // E8
+        "net/route" => crate::net::proc_route(&mut o),
         _ => return None,
     }
     Some(o.into_bytes())
@@ -149,10 +152,12 @@ pub fn pci_scan() -> Vec<Pci> {
     use virtio_drivers::transport::pci::bus::PciRoot;
     use virtio_drivers::transport::pci::virtio_device_type;
     let blk = crate::blk::location();
+    let net = crate::net::location();
     let root = PciRoot::new(crate::blk::PortCam);
     root.enumerate_bus(0).map(|(df, info)| {
         let drv = match virtio_device_type(&info) {
             Some(virtio_drivers::transport::DeviceType::Block) if blk.is_some_and(|(d, f, _)| (d, f) == (df.device, df.function)) => "virtio-blk",
+            Some(virtio_drivers::transport::DeviceType::Network) if net == Some((df.device, df.function)) => "virtio-net",
             Some(_) => "virtio, no driver",
             None => "no driver",
         };

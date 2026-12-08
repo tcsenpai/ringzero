@@ -68,6 +68,9 @@ ringzero[main]> count the lines of /demo/stats.py with wc
   `power/state`), `/dev` (null, zero, urandom, the disk), `/etc` (hostname, os-release) and `/tmp` work the same
   from the shell, for the agent and for programs; `echo disk > /sys/power/state` hibernates. ringzero's own data
   lives in `/var/lib/ringzero`, out of the agent's reach.
+- **On the network.** DHCP, `!ping`, `!host` and `!curl` with HTTPS (certificates checked), `/proc/net` and
+  `/sys/class/net`, and `/dev/tcp/HOST/PORT` and `/dev/tls/HOST/PORT` for programs (`python3` can fetch a page).
+  Client only for now, and the agent has no network tools yet.
 - **Fast where it matters.** The prompt is read in blocks (about 230 tokens/s on the 2B), the boot state is
   cached on disk, and the system does its housekeeping (indexing, summarizing) while you are idle. When the
   answer copies text from the conversation (a file, a tool result), it is written about 2.5x faster, and tool
@@ -186,7 +189,10 @@ Code taken from other projects:
 
 Rust crates linked into the kernel: `limine`, `uart_16550`, `raw-cpuid`, `noto-sans-mono-bitmap`, `spin`,
 `linked_list_allocator`, [`virtio-drivers`](https://github.com/rcore-os/virtio-drivers) (rcore-os),
-[`fatfs`](https://github.com/rafalh/rust-fatfs) (rafalh), `wasmi`, and their dependencies.
+[`fatfs`](https://github.com/rafalh/rust-fatfs) (rafalh), `wasmi`, [`smoltcp`](https://github.com/smoltcp-rs/smoltcp),
+[`rustls`](https://github.com/rustls/rustls), [`rustls-rustcrypto`](https://github.com/RustCrypto/rustls-rustcrypto),
+[`webpki-roots`](https://github.com/rustls/webpki-roots), and their dependencies. The network's polling design
+(the NIC polled from the token loop, no dedicated core) follows upstream llm.asm's bare-metal HTTP server.
 
 Programs on the data disk (fetched or built by `make wasm-apps`, not shipped in the repo):
 [uutils coreutils](https://github.com/uutils/coreutils), [ripgrep](https://github.com/BurntSushi/ripgrep),

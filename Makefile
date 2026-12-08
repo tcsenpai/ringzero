@@ -60,12 +60,14 @@ DISK_MB    ?= 512
 # run-local's own disk, so it can run next to run-remote (QEMU's image lock refuses two writers on one file)
 LOCAL_DISK ?= build/disk-local.img
 DRIVE   = -drive file=$(1),if=none,id=disk0,format=raw -device virtio-blk-pci,drive=disk0
+# E8: user-mode network (NAT, DHCP and DNS from QEMU, no host setup); NET= runs without a NIC
+NET    ?= -netdev user,id=net0 -device virtio-net-pci,netdev=net0
 
 BUILD  := build
 KERNEL := kernel/target/x86_64-unknown-none/release/ringzero-kernel
 ISO    := $(BUILD)/ringzero.iso
 QEMU   := qemu-system-x86_64 -enable-kvm -cpu host -M q35 -m $(GUEST_MEM) -smp 8 \
-          -cdrom $(ISO) -boot d -serial stdio -display $(QEMU_DISPLAY) -no-reboot $(call DRIVE,$(DISK))
+          -cdrom $(ISO) -boot d -serial stdio -display $(QEMU_DISPLAY) -no-reboot $(call DRIVE,$(DISK)) $(NET)
 
 .PHONY: kernel upy iso model disk wasm-apps beta run-bios run-uefi run-remote run-local clean
 .DELETE_ON_ERROR:
@@ -227,7 +229,7 @@ run-remote: iso $(DISK) $(filter $(BUILD)/%,$(VNC_KEYMAP))
 	    -cdrom $(ISO) -boot d -no-reboot -vga std \
 	    -object secret,id=vncpw,data=$(VNC_PASS) -display vnc=0.0.0.0:$(REMOTE_VNC),password-secret=vncpw -k $(VNC_KEYMAP) \
 	    -chardev socket,id=ser0,host=0.0.0.0,port=$(REMOTE_PORT),server=on,wait=off,logfile=$(BUILD)/$(REMOTE_NAME)-serial.log,logappend=on \
-	    -serial chardev:ser0 -monitor unix:$(BUILD)/$(REMOTE_NAME)-monitor.sock,server,nowait $(call DRIVE,$(DISK))
+	    -serial chardev:ser0 -monitor unix:$(BUILD)/$(REMOTE_NAME)-monitor.sock,server,nowait $(call DRIVE,$(DISK)) $(NET)
 
 # The same VM in a QEMU window on the Fedora desktop (PS/2 keys from the window, guest layout `!kbd it|us`),
 # serial on this terminal (Ctrl-C goes to the guest; close the window to quit) and in build/local-serial.log.
@@ -239,7 +241,7 @@ run-local: iso $(LOCAL_DISK)
 	qemu-system-x86_64 -enable-kvm -cpu host -M q35 -m $(GUEST_MEM) -smp $(REMOTE_SMP) \
 	    -cdrom $(ISO) -boot d -no-reboot -vga std -display $(LOCAL_DISPLAY) -name ringzero \
 	    -chardev stdio,id=ser0,signal=off,logfile=$(BUILD)/local-serial.log,logappend=on -serial chardev:ser0 \
-	    -monitor unix:$(BUILD)/local-monitor.sock,server,nowait $(call DRIVE,$(LOCAL_DISK))
+	    -monitor unix:$(BUILD)/local-monitor.sock,server,nowait $(call DRIVE,$(LOCAL_DISK)) $(NET)
 
 clean:
 	rm -rf $(BUILD) kernel/target

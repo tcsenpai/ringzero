@@ -302,6 +302,26 @@ the result. Open files keep their FAT handle for the run (sqlite's random I/O), 
 (`RINGZERO_HEAP_MIB`) and a run that drives it low is stopped instead of the kernel. Copy-paste demos:
 [docs/DEMOS.md](docs/DEMOS.md); results: [docs/M8_RESULT.md](docs/M8_RESULT.md).
 
+Network (E8, client only): a virtio-net NIC (QEMU `-netdev user,id=net0 -device virtio-net-pci,netdev=net0`, on in
+every `make run-*`; `NET=` runs without one) under [smoltcp](https://github.com/smoltcp-rs/smoltcp) 0.14: IPv4 by
+DHCP at boot (up to 3 s, then in the background), ICMP, DNS, TCP. Polled like the disk: no core is taken from
+inference. As upstream llm.asm polls its NIC in the per-token callback, `net::tick` polls at most every 5 ms and
+runs between decode tokens, between prefill blocks, in the shell's idle wait and in the WASI and MicroPython stop
+checks, so ARP, DHCP renewals and TCP ACKs go on during a generation; code that waits on the network polls itself.
+Files: `/proc/net/dev`, `/proc/net/route`, `/sys/class/net/eth0/{address,operstate,mtu,device,statistics/*}`; the
+NIC shows in `/proc/bus/pci/devices` as `virtio-net`. Shell: `!ip [addr|route]`, `!ping HOST [-c N]`,
+`!host NAME`, `!curl [-L] [-I] [-o PATH] URL` (HTTP/1.1, one request per connection, chunked or sized bodies up to
+32 MiB, redirects with -L). HTTPS: [rustls](https://github.com/rustls/rustls) 0.23 without std (its unbuffered
+API) with the pure-Rust [rustls-rustcrypto](https://github.com/RustCrypto/rustls-rustcrypto) provider (the SIMD
+backends of its crates are off by `--cfg` in `kernel/.cargo/config.toml`: the kernel's Rust code has no SSE),
+Mozilla's roots from [webpki-roots](https://github.com/rustls/webpki-roots), the RTC as the clock (certificate
+dates are checked) and RDRAND as the RNG (no RDRAND, no TLS). WASI programs open `/dev/tcp/HOST/PORT` and
+`/dev/tls/HOST/PORT` (bash's convention) as read-write streams, so `python3` can do
+`open("/dev/tls/api.github.com/443", "r+b", buffering=0)`; a program the agent runs asks y/N before it opens one,
+as before its first change. MicroPython (`!py`, `run_code`) stays offline by design. Not done yet: agent tools for
+the network, a taint rule for text read from the network, and a y/N for outbound data. Results:
+[docs/research/E8_NETWORK.md](docs/research/E8_NETWORK.md).
+
 Constrained tool calls (M4.7a): once the model emits `<tool_call>`, the kernel holds every next token to a
 grammar built from the tool schemas, in the native format `<function=NAME><parameter=KEY>VALUE</parameter>...
 </function></tool_call>`: a known tool name, its own parameter names (each once), enum values (`set_setting`
@@ -506,6 +526,10 @@ Every command, as `!help` and `/help` print it (generated with the /help text fr
 | `!rm` | `[-r] PATH` | delete a file, or a directory with -r (asks y/N) |
 | `!df` |  | disk size and free space |
 | `!sync` |  | flush the disk (poweroff and reboot do it too) |
+| `!ip` | `[addr\|route]` | network: address, gateway and DNS from DHCP |
+| `!ping` | `HOST [-c N]` | ICMP echo, N times (4) |
+| `!host` | `NAME` | look a name up in DNS |
+| `!curl` | `[-L] [-I] [-o PATH] URL` | HTTP or HTTPS GET: print the body, or save it with -o (-L follows redirects, -I headers only) |
 | `!py` | `CODE \| -f PATH` | run MicroPython (one line echoes values; 10 s budget, Ctrl-C stops it) |
 | `!wasm` | `PATH\|NAME [ARGS] [< FILE]` | run a WASI program (NAME = /bin/NAME.wasm, else a coreutils tool; 60 s budget, Ctrl-C stops it) |
 | `!run` | `NAME [ARGS] [< FILE]` | same as !wasm |
@@ -715,6 +739,12 @@ so GPL-2.0-only Linux driver code stays borrowable.
 | `fatfs` (rafalh/rust-fatfs, git rev 38b3a79, 0.4.0 unreleased) | 0.4.0 | MIT | FAT32 |
 | `wasmi` + `wasmi_core`, `wasmi_ir`, `wasmi_collections` | 2.0.3 | MIT OR Apache-2.0 (used under MIT) | WASI runtime: wasm interpreter (M5b) |
 | transitive (wasmi): `wasmparser` 0.228, `libm` 0.2.16, `spin` 0.9.9 | | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (`wasmparser`), MIT | wasm decoding and validation, float math |
+| `smoltcp` | 0.14.0 | 0BSD | TCP/IP stack: DHCP, DNS, ICMP, TCP (E8) |
+| `rustls` + `rustls-webpki` | 0.23.48, 0.102 / 0.103 | Apache-2.0 OR ISC OR MIT | TLS client, certificate checks (E8) |
+| `rustls-rustcrypto` | 0.0.2-alpha | MIT OR Apache-2.0 | pure-Rust crypto provider for rustls (E8) |
+| `webpki-roots` | 1.0.12 | CDLA-Permissive-2.0 | Mozilla's root certificates (E8) |
+| `getrandom` (custom backend: RDRAND) | 0.2.17 | MIT OR Apache-2.0 | RNG for TLS (E8) |
+| transitive (TLS): RustCrypto crates (`aes-gcm`, `chacha20poly1305`, `sha2`, `p256`, `p384`, `rsa`, `x25519-dalek`, `ed25519-dalek` and their dependencies) | | MIT OR Apache-2.0, BSD-3-Clause (`curve25519-dalek`) | ciphers, hashes, key exchange, signatures |
 | transitive: `bitflags` 2.13, `lock_api` 0.4, `scopeguard` 1.2, `log` 0.4, `spinning_top` 0.2, `safe-mmio` 0.3, `thiserror` 2.0, `enumn` 0.1 (+ build-time `proc-macro2`, `quote`, `syn`, `unicode-ident`) | | MIT OR Apache-2.0 (`unicode-ident`: + Unicode-3.0) | |
 | transitive: `zerocopy` 0.8 | | BSD-2-Clause OR Apache-2.0 OR MIT | virtio-drivers |
 | `mkfs.vfat` (dosfstools) / `mtools` (host, `make disk`, not vendored) | | GPL-3.0-or-later (host tools, not linked) | disk image |

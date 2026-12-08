@@ -120,6 +120,10 @@ const CMDS: &[Cmd] = &[
     c("rm", BANG, &["-r"], "[-r] PATH  delete a file, or a directory with -r (asks y/N)"),
     c("df", BANG, &[], "disk size and free space"),
     c("sync", BANG, &[], "flush the disk (poweroff and reboot do it too)"),
+    c("ip", BANG, &["addr", "route"], "[addr|route]  network: address, gateway and DNS from DHCP"),
+    c("ping", BANG, &[], "HOST [-c N]  ICMP echo, N times (4)"),
+    c("host", BANG, &[], "NAME  look a name up in DNS"),
+    c("curl", BANG, &["-L", "-I", "-o"], "[-L] [-I] [-o PATH] URL  HTTP or HTTPS GET: print the body, or save it with -o (-L follows redirects, -I headers only)"),
     c("py", BANG, &["-f"], "CODE | -f PATH  run MicroPython (one line echoes values; 10 s budget, Ctrl-C stops it)"),
     c("wasm", BANG, &[], "PATH|NAME [ARGS] [< FILE]  run a WASI program (NAME = /bin/NAME.wasm, else a coreutils tool; 60 s budget, Ctrl-C stops it)"),
     c("run", BANG, &[], "NAME [ARGS] [< FILE]  same as !wasm"),
@@ -1055,6 +1059,8 @@ pub fn run() -> ! {
             "switch" | "load" => snap::switch(arg, c.name),
             "drop" => snap::drop_cmd(arg),
             "ls" | "cat" | "write" | "mkdir" | "rm" | "df" | "sync" => fs_cmd(c.name, arg),
+            "ip" | "ping" | "host" => crate::net::shell_cmd(c.name, arg), // E8
+            "curl" => crate::http::shell_cmd(arg),
             "py" => crate::upy::shell_cmd(arg), // M5
             "wasm" | "run" => crate::wasm::shell_cmd(arg), // M5b
             "poweroff" => sys::poweroff(),
