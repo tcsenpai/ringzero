@@ -368,7 +368,8 @@ Every option is built from the same tree; pick it with `MODEL` and `QUANT` on ev
 `make iso`, `make run-*`). `make model` downloads and exports only the selected model. The CPU must have
 AVX2 + FMA + F16C (the engine refuses to start otherwise); AVX-512 VNNI or AVX-VNNI, when present, speeds up the
 batched prompt prefill (picked at boot, same results bit for bit; the boot turns the AVX-512 state on in XCR0 when
-the CPU has it). Numbers: 8 vCPU KVM guest on a Ryzen AI 9 HX 370 shared with
+the CPU has it). Engine changes taken from upstream llm.asm (#153 thread pool, #134 block sums, #137 AVX-512
+prefill, #154) and their measured effect: [docs/research/E9_ENGINE.md](docs/research/E9_ENGINE.md). Numbers: 8 vCPU KVM guest on a Ryzen AI 9 HX 370 shared with
 another guest ([docs/M7_Q4_RESULT.md](docs/M7_Q4_RESULT.md)); quality = KLD and top-1 agreement vs the HF model.
 
 | Option | Edition | Weights | Guest RAM (default) | Host RAM free | Decode tok/s | Prefill tok/s | Quality vs HF |
