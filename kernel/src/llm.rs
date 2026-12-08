@@ -90,6 +90,12 @@ fn rate(n: u64, us: u64) -> (u64, u64) {
 pub static mut NO_TOOLS: bool = false;
 
 /// Argmax of BUF_LOGITS (`/multi`: the sampler settings and the T54 mask do not apply).
+/// T166: the logits of the last forward call (CTX_SAMPLE_N entries), for the GPU boot check.
+#[cfg(feature = "gpu")]
+pub fn logits() -> &'static [f32] {
+    unsafe { core::slice::from_raw_parts(ctx(CTX_BUF_LOGITS) as *const f32, ctx(CTX_SAMPLE_N) as usize) }
+}
+
 pub fn pick_greedy() -> u64 {
     unsafe { argmax_f32(ctx(CTX_BUF_LOGITS) as *const f32, ctx(CTX_SAMPLE_N)) }
 }

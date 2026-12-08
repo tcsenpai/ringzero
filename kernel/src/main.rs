@@ -14,6 +14,8 @@ mod console;
 mod embed;
 mod judge; // T109 end-of-turn goal judge (decider-0.8b)
 mod engine;
+#[cfg(feature = "gpu")]
+mod gpu; // T166 NVIDIA GA10x engine (GPU=1 builds)
 mod fidx;
 mod fs;
 mod procfs; // T54 /proc
@@ -320,6 +322,8 @@ extern "C" fn kmain() -> ! {
     let model_phys = model.map(map);
     let emb_phys = emb.map(map);
     let jdg_phys = jdg.map(map);
+    #[cfg(feature = "gpu")]
+    let gpu_mods = (named(b"/gsp.bin").map(|m| (map(m), m.size())), named(b"/model.gguf").map(|m| (map(m), m.size())));
 
     // ---- SMP ----
     match MP.get_response() {
@@ -380,6 +384,8 @@ extern "C" fn kmain() -> ! {
         mp, mem::page_size(mp) / 1024, mem::page_size(m.addr() as u64) / 1024);
     sys::MODEL_BYTES.store(m.size() + emb.map_or(0, |e| e.size()) + jdg.map_or(0, |e| e.size()), core::sync::atomic::Ordering::Relaxed);
     if llm::init(mp as *const u8, m.size()) {
+        #[cfg(feature = "gpu")]
+        gpu::init(gpu_mods.0, gpu_mods.1); // T166: before the embedder and the snapshot pool take the arena
         if let Some(q4) = q4test::selftest() {
             klog!(b'I', "q4: Q4_0 kernel self-test {}", if q4 { "PASS" } else { "FAIL" });
         }
@@ -409,6 +415,11 @@ extern "C" fn kmain() -> ! {
         llm::selftest(); // the 2B's golden test runs after the context swap round trip of the boot check
         klog!(b'I', "bench: 64-token decode, prompt \"Explain how a CPU cache works in 3 concise sentences.\"");
         llm::bench();
+        #[cfg(feature = "gpu")]
+        {
+            gpu::check(); // T166: CPU vs GPU logits and greedy tokens, GPU decode speed
+            gpu::maybe_poweroff();
+        }
         klog!(b'I', "agent: tool-call parser self-test {}", if agent::selftest() { "PASS" } else { "FAIL" });
         klog!(b'I', "agent: tool outcome self-test (output like NOT RUN or error is not a decline) {}",
             if agent::outcome_selftest() { "PASS" } else { "FAIL" });

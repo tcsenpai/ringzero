@@ -184,6 +184,7 @@ Code taken from other projects:
 | What | From | License |
 |---|---|---|
 | Inference engine (`engine/`), thread-pool dispatch (`engine/smp.asm`), weight exporter (`tools/export_weights.py`) | [llm.asm](https://github.com/alesha-pro/llm.asm) by alesha-pro | MIT |
+| Experimental NVIDIA GA10x driver and Qwen3.5 GPU engine (`gpu/upstream/`, only in `GPU=1` test builds) | [llm.asm](https://github.com/alesha-pro/llm.asm) by alesha-pro, commit 4329d9d | MIT |
 | Python interpreter, built into the kernel | [MicroPython](https://github.com/micropython/micropython) 1.29.0 (with musl's libm from its tree) | MIT |
 | WebAssembly interpreter | [wasmi](https://github.com/wasmi-labs/wasmi) 2.0.3 | MIT / Apache-2.0 |
 | Bootloader | [Limine](https://github.com/limine-bootloader/limine) 11.2.1 | BSD-2-Clause |

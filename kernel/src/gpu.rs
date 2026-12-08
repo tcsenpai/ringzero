@@ -1,0 +1,447 @@
+// T166 GPU A1 (build with GPU=1, Cargo feature "gpu"): NVIDIA Ampere GA10x in ring 0, after upstream llm.asm's
+// bare-metal engine (MIT, gpu/upstream). Three steps, each one optional and each one falling back to the CPU engine:
+//   probe   PCI scan of every bus (legacy config ports), BAR0 mapped uncached, NV_PMC_BOOT_0 and the VBIOS image
+//           at BAR0 + 0x300000; /proc/driver/nvidia/information
+//   driver  gpu/rz_gpu.bin (upstream driver + shim): FWSEC-FRTS, SEC2 booter, GSP-RM boot from the gsp.bin module,
+//           GMMU, channels, upstream's M2 SASS smoke test
+//   engine  gpu/qwen35_bm.bin (upstream Qwen3.5 GPU engine, linked at VA 0x400000) on the model.gguf module:
+//           weights to VRAM, then prefill/decode through its llm_ops table
+// Kernel command line (limine.conf `cmdline:`): gpu=off skips all, gpu=probe stops after the probe,
+// gpu.poweroff powers off after the boot check (test windows). Every GPU wait in the upstream code is bounded
+// (TSC or loop counts); a failure prints why and the CPU engine stays the only engine.
+// Out of scope here: snapshots, hibernation and chat sessions on the GPU (the agent keeps using the CPU engine).
+use crate::{klog, llm, mem, smp};
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+#[allow(dead_code)]
+mod syms {
+    include!(concat!(env!("RINGZERO_GPU_DIR"), "/bm_syms.rs"));
+}
+static BLOB: &[u8] = include_bytes!(concat!(env!("RINGZERO_GPU_DIR"), "/rz_gpu.bin"));
+static ENGINE: &[u8] = include_bytes!(concat!(env!("RINGZERO_GPU_DIR"), "/qwen35_bm.bin"));
+
+const NV_VENDOR: u16 = 0x10de;
+const BAR0_LEN: u64 = 16 << 20;
+const MB2: u64 = 2 << 20;
+const ENGINE_VA: u64 = 0x40_0000;
+const ENGINE_WIN: u64 = 32 << 20; // upstream Q35_ARENA_PAGES
+const SYSPOOL: u64 = 64 << 20; // upstream Q35_SYSPOOL_PAGES
+const GSP_FRAMES: u64 = 20563 + 1; // upstream ga10x_m1.inc: frames of the .fwimage copy, + 1 for alignment
+
+/// gpu/rz_gpu.asm RZ_* offsets
+#[repr(C)]
+struct Env {
+    bar0: u64,
+    bar1: u64,
+    bar3: u64,
+    ecam: u64,
+    bdf: u64,
+    id: u64,
+    gsp: u64,
+    gsp_len: u64,
+    pool: u64,
+    pool_end: u64,
+    putc: extern "C" fn(u8),
+    sys: u64,
+    sys_end: u64,
+    gguf: u64,
+    gguf_len: u64,
+    saved_rsp: u64,
+}
+
+struct Info {
+    bus: u8,
+    dev: u8,
+    func: u8,
+    device: u16,
+    bars: [u64; 6],
+    boot0: u32,
+    vbios: Option<u32>,
+    state: String,
+}
+
+static INFO: spin::Mutex<Option<Info>> = spin::Mutex::new(None);
+static LOG: spin::Mutex<String> = spin::Mutex::new(String::new());
+/// config space of the GPU function, read once through the ports: upstream reads ids and capabilities from an
+/// ECAM pointer, a copy is enough for that (it writes only the command register, which we set ourselves)
+static mut CFG: [u8; 4096] = [0; 4096];
+/// blob base (identity-mapped arena) once loaded; the engine is up when READY
+static mut BASE: u64 = 0;
+static mut ENV: Env = Env { bar0: 0, bar1: 0, bar3: 0, ecam: 0, bdf: 0, id: 0, gsp: 0, gsp_len: 0, pool: 0, pool_end: 0,
+    putc, sys: 0, sys_end: 0, gguf: 0, gguf_len: 0, saved_rsp: 0 };
+static mut READY: bool = false;
+
+fn cfg_rd(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
+    let a = 0x8000_0000u32 | (bus as u32) << 16 | (dev as u32) << 11 | (func as u32) << 8 | (off as u32 & 0xfc);
+    let v: u32;
+    unsafe {
+        core::arch::asm!("out dx, eax", in("dx") 0xcf8u16, in("eax") a, options(nomem, nostack));
+        core::arch::asm!("in eax, dx", in("dx") 0xcfcu16, out("eax") v, options(nomem, nostack));
+    }
+    v
+}
+
+fn cfg_wr(bus: u8, dev: u8, func: u8, off: u8, v: u32) {
+    let a = 0x8000_0000u32 | (bus as u32) << 16 | (dev as u32) << 11 | (func as u32) << 8 | (off as u32 & 0xfc);
+    unsafe {
+        core::arch::asm!("out dx, eax", in("dx") 0xcf8u16, in("eax") a, options(nomem, nostack));
+        core::arch::asm!("out dx, eax", in("dx") 0xcfcu16, in("eax") v, options(nomem, nostack));
+    }
+}
+
+/// First NVIDIA display controller on any bus (q35 puts a passed-through card behind a root port).
+fn find() -> Option<(u8, u8, u8)> {
+    for bus in 0..=255u8 {
+        for dev in 0..32u8 {
+            if cfg_rd(bus, dev, 0, 0) & 0xffff == 0xffff {
+                continue;
+            }
+            let multi = cfg_rd(bus, dev, 0, 0x0c) >> 16 & 0x80 != 0;
+            for func in 0..if multi { 8 } else { 1 } {
+                let id = cfg_rd(bus, dev, func, 0);
+                if id & 0xffff == NV_VENDOR as u32 && cfg_rd(bus, dev, func, 8) >> 24 == 0x03 {
+                    return Some((bus, dev, func));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn bars(bus: u8, dev: u8, func: u8) -> [u64; 6] {
+    let mut b = [0u64; 6];
+    let mut i = 0;
+    while i < 6 {
+        let v = cfg_rd(bus, dev, func, 0x10 + 4 * i as u8);
+        if v & 1 != 0 {
+            i += 1; // I/O BAR
+        } else if v >> 1 & 3 == 2 && i < 5 {
+            b[i] = (v & !0xf) as u64 | (cfg_rd(bus, dev, func, 0x14 + 4 * i as u8) as u64) << 32;
+            i += 2;
+        } else {
+            b[i] = (v & !0xf) as u64;
+            i += 1;
+        }
+    }
+    b
+}
+
+extern "C" fn putc(c: u8) {
+    static mut LINE: [u8; 240] = [0; 240];
+    static mut N: usize = 0;
+    unsafe {
+        let (line, n) = (&mut *core::ptr::addr_of_mut!(LINE), &mut *core::ptr::addr_of_mut!(N));
+        if c == b'\n' || *n == line.len() {
+            let s = core::str::from_utf8(&line[..*n]).unwrap_or("?");
+            klog!(b'I', "gpu: {}", s);
+            let mut l = LOG.lock();
+            if l.len() < 256 << 10 {
+                l.push_str(s);
+                l.push('\n');
+            }
+            *n = 0;
+        }
+        if c >= 0x20 && c < 0x7f {
+            line[*n] = c;
+            *n += 1;
+        }
+    }
+}
+
+fn cmdline_has(w: &str) -> bool {
+    crate::KERNEL_FILE.get_response().is_some_and(|k| {
+        k.file().string().to_bytes().split(|&b| b == b' ').any(|t| t == w.as_bytes())
+    })
+}
+
+fn set_state(s: &str) {
+    if let Some(i) = INFO.lock().as_mut() {
+        i.state.clear();
+        i.state.push_str(s);
+    }
+}
+
+/// 2 MiB-aligned, zeroed, identity-mapped arena bytes (None when the arena is full).
+fn arena(len: u64) -> Option<u64> {
+    let p = mem::sys_mmap_anon(len + MB2) as i64;
+    (p > 0).then(|| (p as u64 + MB2 - 1) & !(MB2 - 1))
+}
+
+/// Boot step, after the CPU model is up and before the snapshot pool takes the rest of the arena.
+/// `gsp` and `gguf` are the modules (physical address, length).
+pub fn init(gsp: Option<(u64, u64)>, gguf: Option<(u64, u64)>) {
+    if cmdline_has("gpu=off") {
+        return klog!(b'I', "gpu: off (gpu=off on the kernel command line), CPU engine only");
+    }
+    let Some((bus, dev, func)) = find() else {
+        return klog!(b'I', "gpu: no NVIDIA display controller on PCI, CPU engine only");
+    };
+    let id = cfg_rd(bus, dev, func, 0);
+    let b = bars(bus, dev, func);
+    let cmd = cfg_rd(bus, dev, func, 4);
+    cfg_wr(bus, dev, func, 4, cmd & 0xffff | 6); // memory space + bus master
+    for o in (0..256).step_by(4) {
+        let v = cfg_rd(bus, dev, func, o as u8);
+        unsafe { (&mut *core::ptr::addr_of_mut!(CFG))[o..o + 4].copy_from_slice(&v.to_le_bytes()) };
+    }
+    let bar0 = b[0];
+    if bar0 == 0 || bar0 >= 1 << 47 {
+        return klog!(b'W', "gpu: {:02x}:{:02x}.{} {:04x}:{:04x} has no usable BAR0 ({:#x}), CPU engine only",
+            bus, dev, func, id & 0xffff, id >> 16, bar0);
+    }
+    mem::map_mmio(bar0, BAR0_LEN);
+    let rd = |o: u64| unsafe { ((bar0 + o) as *const u32).read_volatile() };
+    let boot0 = rd(0);
+    // upstream ga10x_probe.inc: the VBIOS (PCI ROM images, 55 AA + PCIR) through the PROM window at BAR0 + 0x300000
+    let vbios = (0..(1u64 << 20) - 512).step_by(512).find(|&o| {
+        let p = (rd(0x30_0000 + o + 24) & 0xffff) as u64;
+        rd(0x30_0000 + o) & 0xffff == 0xaa55 && p & 3 == 0 && o + p + 4 <= 1 << 20
+            && rd(0x30_0000 + o + p) == u32::from_le_bytes(*b"PCIR")
+    }).map(|o| o as u32);
+    klog!(b'I', "gpu: {:02x}:{:02x}.{} NVIDIA {:04x}, BAR0 {:#x} BAR1 {:#x} BAR3 {:#x}, NV_PMC_BOOT_0 {:#010x} (arch {:#x} impl {:#x})",
+        bus, dev, func, id >> 16, bar0, b[1], b[3], boot0, boot0 >> 24 & 0x1f, boot0 >> 20 & 0xf);
+    match vbios {
+        Some(o) => klog!(b'I', "gpu: VBIOS image (55 AA + PCIR) at PROM offset {:#x}", o),
+        None => klog!(b'W', "gpu: no VBIOS image at BAR0 + 0x300000 (first dword {:#010x})", rd(0x30_0000)),
+    }
+    *INFO.lock() = Some(Info { bus, dev, func, device: (id >> 16) as u16, bars: b, boot0, vbios, state: String::from("probed") });
+    if cmdline_has("gpu=probe") {
+        return set_state("probed only (gpu=probe)");
+    }
+    if vbios.is_none() {
+        set_state("no VBIOS at BAR0 + 0x300000, CPU engine only");
+        return;
+    }
+    let Some((gsp, gsp_len)) = gsp else {
+        set_state("no gsp.bin module (GSP-RM firmware 610.43.02), CPU engine only");
+        return klog!(b'W', "gpu: no gsp.bin module (build with GPU=1 GSP_FIRMWARE=...), CPU engine only");
+    };
+    // ---- driver: GSP-RM boot + M2 smoke test ----
+    let mem_end = u32::from_le_bytes(BLOB[36..40].try_into().unwrap()) as u64;
+    let (Some(base), Some(pool), Some(sys)) = (arena(mem_end), arena(GSP_FRAMES * 4096), arena(SYSPOOL)) else {
+        set_state("arena full, CPU engine only");
+        return klog!(b'E', "gpu: arena full, CPU engine only");
+    };
+    unsafe {
+        core::ptr::copy_nonoverlapping(BLOB.as_ptr(), base as *mut u8, BLOB.len());
+        BASE = base;
+        let e = &mut *core::ptr::addr_of_mut!(ENV);
+        *e = Env { bar0, bar1: b[1], bar3: b[3], ecam: core::ptr::addr_of!(CFG) as u64,
+            bdf: (bus as u64) << 8 | (dev as u64) << 3 | func as u64, id: id as u64, gsp, gsp_len,
+            pool, pool_end: pool + GSP_FRAMES * 4096, putc, sys, sys_end: sys + SYSPOOL, gguf: 0, gguf_len: 0,
+            saved_rsp: syms::BM_BMSAVEDRSP };
+    }
+    klog!(b'I', "gpu: driver blob at {:#x} ({} KiB image, {} MiB with state), GSP-RM firmware {} MiB", base,
+        BLOB.len() >> 10, mem_end >> 20, gsp_len >> 20);
+    let t0 = smp::rdtsc();
+    let r = unsafe { entry::<extern "C" fn(*const Env) -> u32>(8)(core::ptr::addr_of!(ENV)) };
+    let ms = smp::tsc_to_us(smp::rdtsc() - t0) / 1000;
+    if r != 1 {
+        set_state(if r == 0 { "device not in the driver's GA10x table, CPU engine only" } else { "bring-up failed (see /proc/driver/nvidia/log), CPU engine only" });
+        return klog!(b'W', "gpu: bring-up {} after {} ms, CPU engine only", if r == 0 { "skipped: device not in the GA10x table" } else { "FAILED" }, ms);
+    }
+    let v = unsafe { core::slice::from_raw_parts((base + off(40)) as *const u64, 3) };
+    klog!(b'I', "gpu: GSP-RM up, M2 smoke PASS in {} ms, VRAM {} MiB usable", ms, (v[1] - v[2]) >> 20);
+    set_state("GSP-RM up, M2 smoke test passed");
+    // ---- engine ----
+    let Some((gguf, gguf_len)) = gguf else {
+        return klog!(b'W', "gpu: no model.gguf module, GPU engine off");
+    };
+    if syms::BM_BSSEND > ENGINE_VA + ENGINE_WIN || mem::page_size(ENGINE_VA) != 0 || mem::page_size(ENGINE_VA + ENGINE_WIN - 1) != 0 {
+        set_state("engine VA window 0x400000 not free, GPU engine off");
+        return klog!(b'E', "gpu: engine VA window {:#x}+{} MiB not free (or image too big), GPU engine off", ENGINE_VA, ENGINE_WIN >> 20);
+    }
+    let Some(win) = arena(ENGINE_WIN) else {
+        return klog!(b'E', "gpu: arena full, GPU engine off");
+    };
+    mem::map_at(ENGINE_VA, win, ENGINE_WIN);
+    unsafe {
+        core::ptr::copy_nonoverlapping(ENGINE.as_ptr(), ENGINE_VA as *mut u8, ENGINE.len());
+        let e = &mut *core::ptr::addr_of_mut!(ENV);
+        e.gguf = gguf;
+        e.gguf_len = gguf_len;
+    }
+    klog!(b'I', "gpu: engine image {} KiB at {:#x} (phys {:#x}), model.gguf {} MiB, uploading weights", ENGINE.len() >> 10, ENGINE_VA, win, gguf_len >> 20);
+    let t0 = smp::rdtsc();
+    let r = unsafe { entry::<extern "C" fn(*const Env) -> u32>(12)(core::ptr::addr_of!(ENV)) };
+    let ms = smp::tsc_to_us(smp::rdtsc() - t0) / 1000;
+    if r != 1 {
+        set_state("GSP-RM up, engine load failed, CPU engine only");
+        return klog!(b'E', "gpu: engine load FAILED after {} ms, CPU engine only", ms);
+    }
+    unsafe { READY = true };
+    klog!(b'I', "gpu: engine ready in {} ms: vocab {}, VRAM {} MiB used", ms, unsafe { *(syms::BM_VOCAB as *const u64) },
+        { let v = unsafe { core::slice::from_raw_parts((base + off(40)) as *const u64, 3) }; (v[2] - v[0]) >> 20 });
+    set_state("GSP-RM up, Qwen3.5 GPU engine ready");
+}
+
+fn off(h: usize) -> u64 {
+    u32::from_le_bytes(BLOB[h..h + 4].try_into().unwrap()) as u64
+}
+
+unsafe fn entry<F: Copy>(h: usize) -> F {
+    let p = unsafe { BASE } + off(h);
+    unsafe { core::mem::transmute_copy(&p) }
+}
+
+/// llm_ops slot (hal/llm_ops.inc): 0 reset, 24 prefill(ids, n), 32 greedy_head() -> id, 40 decode_step(id) -> id
+fn op(slot: u64, a0: u64, a1: u64) -> Option<u64> {
+    unsafe {
+        let base = BASE;
+        let f = *((base + off(28) + slot) as *const u64);
+        let r = entry::<extern "C" fn(u64, u64, u64) -> u64>(16)(f, a0, a1);
+        (*((base + off(32)) as *const u8) == 0).then_some(r)
+    }
+}
+
+pub fn ready() -> bool {
+    unsafe { READY }
+}
+
+/// The boot check of the done criteria: per prompt, the prefill logits of the CPU engine and the GPU engine
+/// (cosine) and N greedy tokens on both; then the GPU decode speed.
+pub fn check() {
+    if !ready() {
+        return;
+    }
+    const PROMPTS: [&[u8]; 3] = [b"Say hi in 5 words.\0", b"Explain how a CPU cache works in 3 concise sentences.\0",
+        b"List three prime numbers and add them up.\0"];
+    const N: usize = 16;
+    let vocab = unsafe { *(syms::BM_VOCAB as *const u64) } as usize;
+    let rb = unsafe { entry::<extern "C" fn(u64, u64) -> u64>(20)(vocab as u64 * 4, 2) };
+    if rb == 0 {
+        return klog!(b'E', "gpu: check: no sysmem for the logits readback");
+    }
+    let (mut pass, mut worst) = (true, 1.0f64);
+    let mut toks = [0u32; 512];
+    for p in PROMPTS {
+        let n = unsafe { crate::engine::tok_build_chat_prompt(p.as_ptr(), toks.as_mut_ptr(), toks.len() as u64, 0, 0) } as usize;
+        let t = &toks[..n];
+        // CPU: prefill logits, then N greedy tokens
+        smp::park_phase(true);
+        llm::forward(t, 0, true);
+        let cl = llm::logits();
+        let cpu_l: Vec<f32> = cl.to_vec();
+        let mut cpu = Vec::new();
+        let mut pos = n as u64;
+        for _ in 0..N {
+            let x = llm::pick_greedy() as u32;
+            cpu.push(x);
+            llm::forward(&[x], pos, true);
+            pos += 1;
+        }
+        smp::park_phase(false);
+        // GPU
+        let gpu_ok = (|| {
+            op(0, 0, 0)?;
+            op(24, t.as_ptr() as u64, n as u64)?;
+            let mut x = op(32, 0, 0)? as u32;
+            let lva = unsafe { *(syms::BM_LOGITS as *const u64) };
+            let ok = unsafe { entry::<extern "C" fn(u64, u64, u64) -> u32>(24)(rb, lva, vocab as u64 * 4) };
+            let mut g = Vec::new();
+            for _ in 0..N {
+                g.push(x);
+                x = op(40, x as u64, 0)? as u32;
+            }
+            Some((ok, g))
+        })();
+        let Some((dma, gpu)) = gpu_ok else {
+            pass = false;
+            klog!(b'E', "gpu: check: the GPU engine stopped (engine fatal), prompt {:?}", p);
+            break;
+        };
+        let gl = unsafe { core::slice::from_raw_parts(rb as *const f32, vocab) };
+        let m = cpu_l.len().min(vocab);
+        let (mut d, mut na, mut nb) = (0f64, 0f64, 0f64);
+        for i in 0..m {
+            let (a, b) = (cpu_l[i] as f64, gl[i] as f64);
+            d += a * b;
+            na += a * a;
+            nb += b * b;
+        }
+        let cos = d / (sqrt(na) * sqrt(nb)).max(1e-30);
+        let same = cpu.iter().zip(&gpu).take_while(|(a, b)| a == b).count();
+        worst = worst.min(cos);
+        pass &= cos > 0.999 && same == N && dma == 1;
+        let mut s = String::new();
+        let _ = write!(s, "gpu: check {:?}: {} prompt tokens, logits cos {}.{:06} over {} (cpu {} gpu {}), greedy {}/{} same",
+            core::str::from_utf8(&p[..p.len() - 1]).unwrap_or("?"), n, cos as u64, ((cos - cos as u64 as f64) * 1e6) as u64, m,
+            cl.len(), vocab, same, N);
+        klog!(b'I', "{}", s);
+        klog!(b'I', "gpu:   cpu {:?}", &cpu[..]);
+        klog!(b'I', "gpu:   gpu {:?}", &gpu[..]);
+    }
+    // decode speed: 128 greedy steps after the last prompt
+    let t0 = smp::rdtsc();
+    let mut x = 0u32;
+    let steps = 128u64;
+    let mut ok = op(0, 0, 0).is_some() && op(24, toks.as_ptr() as u64, 16).is_some();
+    if ok {
+        x = op(32, 0, 0).unwrap_or(0) as u32;
+    }
+    let t1 = smp::rdtsc();
+    for _ in 0..steps {
+        match op(40, x as u64, 0) {
+            Some(y) => x = y as u32,
+            None => {
+                ok = false;
+                break;
+            }
+        }
+    }
+    let us = smp::tsc_to_us(smp::rdtsc() - t1).max(1);
+    let pf = smp::tsc_to_us(t1 - t0).max(1);
+    if ok {
+        let h = steps * 100_000_000 / us;
+        klog!(b'I', "gpu: [decode] {} tok in {} ms ({}.{:02} GPU tok/s), prefill 16 tok + head {} us", steps, us / 1000, h / 100, h % 100, pf);
+    }
+    klog!(b'I', "GPU CHECK {} (worst cos {}.{:06})", if pass && ok { "PASS" } else { "FAIL" }, worst as u64, ((worst - worst as u64 as f64) * 1e6) as u64);
+    set_state(if pass && ok { "GSP-RM up, Qwen3.5 GPU engine ready, boot check PASS" } else { "GSP-RM up, GPU engine ready, boot check FAIL" });
+}
+
+/// Newton square root (soft-float kernel, no libm here).
+fn sqrt(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut r = if x > 1.0 { x / 2.0 } else { 1.0 };
+    for _ in 0..64 {
+        r = 0.5 * (r + x / r);
+    }
+    r
+}
+
+/// Power off after the boot check when the command line asks (GPU test windows end there).
+pub fn maybe_poweroff() {
+    if cmdline_has("gpu.poweroff") {
+        klog!(b'I', "gpu: gpu.poweroff on the command line: powering off");
+        crate::sys::poweroff();
+    }
+}
+
+/// /proc/driver/nvidia/information
+pub fn proc_info(o: &mut String) {
+    match INFO.lock().as_ref() {
+        None => o.push_str("No NVIDIA GPU found (or gpu=off).\n"),
+        Some(i) => {
+            let _ = writeln!(o, "Model:           NVIDIA {:04x} ({})", i.device, if i.device == 0x249c { "GeForce RTX 3080 Laptop GPU, GA104M" } else { "GA10x" });
+            let _ = writeln!(o, "Bus Location:    0000:{:02x}:{:02x}.{}", i.bus, i.dev, i.func);
+            let _ = writeln!(o, "BAR0:            {:#x} (registers, 16 MiB, uncached)\nBAR1:            {:#x} (VRAM aperture)\nBAR3:            {:#x}",
+                i.bars[0], i.bars[1], i.bars[3]);
+            let _ = writeln!(o, "NV_PMC_BOOT_0:   {:#010x}", i.boot0);
+            match i.vbios {
+                Some(v) => { let _ = writeln!(o, "VBIOS:           image at PROM offset {:#x}", v); }
+                None => o.push_str("VBIOS:           not found at BAR0 + 0x300000\n"),
+            }
+            let _ = writeln!(o, "Firmware:        GSP-RM 610.43.02 (gsp.bin module)\nDriver:          ringzero gpu (upstream llm.asm nvidia_ga10x, MIT)");
+            let _ = writeln!(o, "State:           {}", i.state);
+        }
+    }
+}
+
+/// /proc/driver/nvidia/log: what the driver printed during bring-up
+pub fn proc_log(o: &mut String) {
+    o.push_str(&LOG.lock());
+}

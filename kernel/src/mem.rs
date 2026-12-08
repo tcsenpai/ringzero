@@ -36,24 +36,37 @@ pub fn map_mmio(phys: u64, len: u64) {
 }
 
 fn map(phys: u64, len: u64, flags: u64) {
+    map_va(phys, phys, len, flags);
+}
+
+/// T166: [va, va+len) -> [pa, ..) with 2 MiB pages (both 2 MiB aligned): the GPU engine image is linked at a fixed VA.
+#[cfg(feature = "gpu")]
+pub fn map_at(va: u64, pa: u64, len: u64) {
+    assert!(va & (MB2 - 1) == 0 && pa & (MB2 - 1) == 0, "map_at: 2 MiB alignment");
+    map_va(va, pa, len, 0x83);
+}
+
+fn map_va(va: u64, phys: u64, len: u64, flags: u64) {
     let hhdm = HHDM.load(Relaxed);
     let mut cr3: u64;
     unsafe { asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack)) };
     let ent = |table: u64, i: u64| (hhdm + (table & ADDR) + i * 8) as *mut u64;
     let mut a = phys & !(MB2 - 1);
+    let off = va.wrapping_sub(phys); // 0 for the identity maps
     while a < phys + len {
-        assert!(a < 1 << 47, "map: lower half only");
+        let v = a.wrapping_add(off);
+        assert!(v < 1 << 47, "map: lower half only");
         unsafe {
-            let l4 = ent(cr3, a >> 39 & 511);
+            let l4 = ent(cr3, v >> 39 & 511);
             if *l4 & 1 == 0 {
                 *l4 = pt_alloc() | 3;
             }
-            let l3 = ent(*l4, a >> 30 & 511);
+            let l3 = ent(*l4, v >> 30 & 511);
             if *l3 & 1 == 0 {
                 *l3 = pt_alloc() | 3;
             }
             assert!(*l3 & 0x80 == 0, "map_low: 1 GiB page already there");
-            *ent(*l3, a >> 21 & 511) = a | flags;
+            *ent(*l3, v >> 21 & 511) = a | flags;
         }
         a += MB2;
     }
