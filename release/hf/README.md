@@ -55,6 +55,10 @@ Engine files (`.asmbin`, the format the kernel loads; `make iso MODEL=path` boot
 | `qwen3-embed-0.6b-q8_0-v3.asmbin` | the embedder (stock) | Qwen/Qwen3-Embedding-0.6B |
 | `SHA256SUMS` | checksums of these files | |
 
+These are the 0.1.3 files. The 0.1.2 engine files had the same names and are in this repository's history, at
+[revision 6f17de0](https://huggingface.co/Pleistocene/ringzero/tree/6f17de051947/models) (`hf download Pleistocene/ringzero
+--revision 6f17de051947 ...`); their checksums are in that revision's `models/SHA256SUMS`.
+
 The data disk with the preinstalled programs (python3, sqlite3, jq, lua, QuickJS, ripgrep, coreutils, an
 editor) is on the GitHub release page of the repository
 (v0.1.3, `ringzero-0.1.3-disk.img.xz`).
