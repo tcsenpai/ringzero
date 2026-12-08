@@ -244,7 +244,7 @@ extern "C" fn kmain() -> ! {
     }
     unsafe { engine::enable_avx_fpu() };
     let osxsave = CpuId::new().get_feature_info().unwrap().has_oxsave();
-    klog!(b'I', "cpu:  enabled: CR4.OSXSAVE={} XCR0={:#x} (want 0x7)", osxsave, xgetbv0());
+    klog!(b'I', "cpu:  enabled: CR4.OSXSAVE={} XCR0={:#x} (want 0x7, or 0xe7 with AVX-512)", osxsave, xgetbv0());
 
     let hz = smp::calibrate_tsc();
     klog!(b'I', "time: TSC {}.{:03} MHz (PIT ch2, 20 ms window), entry TSC={} (~{} ms after TSC 0)",

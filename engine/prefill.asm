@@ -13,7 +13,8 @@
 ; bit-identical to n transformer_forward calls (verified by llm.rs `/prefill`, docs/BATCHED_PREFILL_RESULT.md).
 ;
 ;   int64 prefill_init(uint64 max_b)     allocate the block buffers (once, before the snapshot pool), pick the
-;                                        AVX-VNNI batch matmul when the CPU has it (matmul.asm, bmm_vnni)
+;                                        best batch matmul the CPU has (matmul.asm bmm_vnni: 2 AVX-512 VNNI,
+;                                        1 AVX-VNNI, 0 AVX2; bmm_caps: what may be selected)
 ;   void  transformer_prefill(const uint32 *toks, uint64 n /*1..max_b*/, uint64 pos0, int compute_logits)
 ;                                        compute_logits: 0 none, 1 the last token -> BUF_LOGITS, 2 (M4.8b, the
 ;                                        speculative verifier) every token from row pf_lg0 on -> pf_lg_ptr rows
@@ -59,6 +60,8 @@ extern bmm_xs
 extern bmm_xstride
 extern bmm_ostride
 extern bmm_vnni
+extern bmm_caps
+extern bmm_xc
 
 global prefill_init
 global transformer_prefill
@@ -88,6 +91,28 @@ prefill_init:
     cpuid
     shr     eax, 4
     and     eax, 1
+    mov     r13d, eax                   ; bmm_caps bit 0
+    mov     eax, 7                      ; AVX-512 VNNI (upstream llm.asm #137): F, DQ, BW, VL and VNNI ...
+    xor     ecx, ecx
+    cpuid
+    and     ebx, 0xC0030000             ; AVX512F(16) DQ(17) BW(30) VL(31)
+    cmp     ebx, 0xC0030000
+    jne     .caps
+    test    ecx, 1 << 11                ; AVX512_VNNI
+    jz      .caps
+    xor     ecx, ecx                    ; ... and the zmm state on in XCR0 (cpu.asm enable_avx_fpu sets 0xE7 when it can,
+    xgetbv                              ; on every CPU: SSE, AVX, opmask, ZMM_Hi256, Hi16_ZMM)
+    and     eax, 0xE6
+    cmp     eax, 0xE6
+    jne     .caps
+    or      r13d, 2                     ; bmm_caps bit 1
+.caps:
+    mov     [rel bmm_caps], r13d
+    mov     eax, 2                      ; the best kernel the CPU allows: 2, else 1 (AVX-VNNI), else 0 (AVX2)
+    test    r13d, 2
+    jnz     .best
+    mov     eax, r13d
+.best:
     mov     [rel bmm_vnni], eax
     lea     rbx, [rel g_ctx]
 
@@ -135,7 +160,7 @@ prefill_init:
     cmovb   rax, rcx
     mov     r13, rax                    ; kmax
 
-    ; one allocation: x | xb | proj | att | gu | xq | xs, each max_b rows
+    ; one allocation: x | xb | proj | att | gu | xq | xs | xc, each max_b rows
     mov     rax, [rel pf_sx]
     shl     rax, 1
     add     rax, [rel pf_sproj]
@@ -147,6 +172,7 @@ prefill_init:
     add     rcx, 63
     and     rcx, -64
     add     rax, rcx
+    add     rax, rcx                    ; xc (bmm_xc, the AVX-512 VNNI kernel's block code sums)
     imul    rax, r12
     add     rax, 64 * 8
     mov     rdi, rax
@@ -179,6 +205,13 @@ prefill_init:
     add     rax, 63
     and     rax, -64
     mov     [rel bmm_xs], rax
+    mov     rdx, r13
+    shr     rdx, 3
+    add     rdx, 63
+    and     rdx, -64
+    imul    rdx, rcx
+    add     rax, rdx
+    mov     [rel bmm_xc], rax           ; 64B aligned, row b at b*K/8 (same offset as its bmm_xs row)
     mov     [rel pf_maxb], r12
     xor     eax, eax
     jmp     .ret

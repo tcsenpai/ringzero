@@ -116,7 +116,15 @@ static mut PREFILL_B: u64 = 1;
 pub const PREFILL_MAX_B: u64 = 64;
 const PREFILL_DEFAULT: u64 = 32;
 static mut PREFILL_OK: bool = false;
-static mut VNNI_CPU: u32 = 0; // what prefill_init found
+
+/// The batched matmul kernel in use (bmm_vnni: 0 AVX2, 1 AVX-VNNI, 2 AVX-512 VNNI; all give the same bytes).
+pub fn bmm_kernel() -> &'static str {
+    match unsafe { bmm_vnni } {
+        2 => "avx512",
+        1 => "vnni",
+        _ => "avx2",
+    }
+}
 
 pub fn prefill_block() -> u64 {
     unsafe { PREFILL_B }
@@ -174,14 +182,16 @@ fn print_state(pos: u64) {
     println!("STATE pos {} prefill block {} kv+deltanet fnv {:#018x} logits fnv {:#018x}", pos, prefill_block(), h, hl);
 }
 
-/// `/prefill [B] [avx2|vnni]`: set the prompt block (1 = per token) and the batched matmul kernel, then
-/// prefill the given tokens (the boot prefix) from position 0 and print the time and the state hash.
+/// `/prefill [B] [avx2|vnni|avx512]`: set the prompt block (1 = per token) and the batched matmul kernel (one the
+/// CPU lacks falls back to avx2), then prefill the given tokens (the boot prefix) from position 0 and print the
+/// time and the state hash.
 /// Overwrites the live state.
 pub fn prefill_bench(arg: &str, toks: &[u32]) {
     for a in arg.split_whitespace() {
         match a {
             "avx2" => unsafe { bmm_vnni = 0 },
-            "vnni" => unsafe { bmm_vnni = VNNI_CPU },
+            "vnni" => unsafe { bmm_vnni = bmm_caps & 1 },
+            "avx512" => unsafe { bmm_vnni = if bmm_caps & 2 != 0 { 2 } else { 0 } },
             _ => {
                 if let Ok(b) = a.parse::<u64>() {
                     set_prefill_block(b);
@@ -199,7 +209,7 @@ pub fn prefill_bench(arg: &str, toks: &[u32]) {
     let (all, mm) = unsafe { (smp::tsc_to_us(pf_tsc_all) / 1000, smp::tsc_to_us(pf_tsc_mm) / 1000) };
     print!("{}", crate::console::sgr(crate::console::DIM));
     println!("[prefill] block {} ({}): {} tok in {}.{:03} s ({}.{:02} tok/s), next token {}, batched passes {} ms (matmuls {} ms)",
-        prefill_block(), if unsafe { bmm_vnni } != 0 { "vnni" } else { "avx2" }, toks.len(), us / 1_000_000, us / 1000 % 1000, a, f, pick_next(), all, mm);
+        prefill_block(), bmm_kernel(), toks.len(), us / 1_000_000, us / 1000 % 1000, a, f, pick_next(), all, mm);
     print!("{}", crate::console::sgr(crate::console::RESET));
     print_state(toks.len() as u64);
 }
@@ -339,7 +349,7 @@ pub fn init(base: *const u8, size: u64) -> bool {
     }
     // batched prefill buffers now, before the snapshot pool takes the rest of the arena
     let pr = unsafe { prefill_init(PREFILL_MAX_B) };
-    unsafe { (PREFILL_OK, VNNI_CPU) = (pr == 0, bmm_vnni) };
+    unsafe { PREFILL_OK = pr == 0 };
     set_prefill_block(PREFILL_DEFAULT);
     if pr != 0 {
         crate::klog!(b'W', "model: batched prefill off ({}), one token per pass", pr);
@@ -354,7 +364,11 @@ pub fn init(base: *const u8, size: u64) -> bool {
         ctx(CTX_SAMPLE_N),
         prefill_block()
     );
-    crate::klog!(b'I', "model: batched prefill matmul {}", if unsafe { bmm_vnni } != 0 { "AVX-VNNI" } else { "AVX2" });
+    crate::klog!(b'I', "model: batched prefill matmul {}", match unsafe { bmm_vnni } {
+        2 => "AVX-512 VNNI",
+        1 => "AVX-VNNI",
+        _ => "AVX2",
+    });
     true
 }
 

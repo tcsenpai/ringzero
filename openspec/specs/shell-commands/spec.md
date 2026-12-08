@@ -218,7 +218,7 @@ Source: kernel/src/shell.rs CMDS, run
 - **THEN** agentd::man runs with the argument `undo`
 
 ### Requirement: Benchmark and debug commands
-`/bench` SHALL run a 64-token decode bench, `/fill [tokens]` a prefill and decode at that fill (1024 by default), `/prefill [B] [avx2|vnni]` a timed boot prefix prefill, `/spec [N]` a check of N speculative verifier positions (16 by default) and `/gen <n> <text>` greedy ids with logit margins.
+`/bench` SHALL run a 64-token decode bench, `/fill [tokens]` a prefill and decode at that fill (1024 by default), `/prefill [B] [avx2|vnni|avx512]` a timed boot prefix prefill, `/spec [N]` a check of N speculative verifier positions (16 by default) and `/gen <n> <text>` greedy ids with logit margins.
 Source: kernel/src/shell.rs CMDS, run
 
 #### Scenario: gen usage
@@ -310,6 +310,6 @@ Source: kernel/src/shell.rs CMDS, help; tools/spec_gen.py
 | `/bench` |  |  | 64-token decode bench (the conversation is restored after) |
 | `/fill` |  | `<tokens>` | prefill + decode speed at that context fill |
 | `/gen` |  | `<n> <text>` | debug: greedy ids + logit margins |
-| `/prefill` | `avx2` `vnni` | `[B] [avx2\|vnni]` | prompt block (1 = per token, 64 max) and matmul kernel: time the boot prefix + state hash |
+| `/prefill` | `avx2` `vnni` `avx512` | `[B] [avx2\|vnni\|avx512]` | prompt block (1 = per token, 64 max) and matmul kernel: time the boot prefix + state hash |
 | `/spec` |  | `[N]` | debug: speculative verifier logits for N positions (16) vs one transformer_forward each, and their times |
 | `/multi` |  | `[N] [T]` | N streams decoded together vs alone: aggregate tok/s, ids and logits the same (T tokens each, 64) |
