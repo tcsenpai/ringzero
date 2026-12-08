@@ -9,6 +9,9 @@ use core::sync::atomic::Ordering::Relaxed;
 
 /// The writable file, as a path inside /sys.
 pub const POWER: &str = "power/state";
+/// T166 (GPU=1 builds): Y/N, routes single-turn generation to the GPU engine (gpu.rs)
+#[cfg(feature = "gpu")]
+pub const GPU_ENABLE: &str = "module/nvidia/parameters/enable";
 
 fn addr(d: u8, f: u8) -> String {
     format!("0000:00:{:02x}.{}", d, f)
@@ -19,6 +22,8 @@ fn nodes() -> Vec<String> {
     let mut v: Vec<String> = ["class/", "class/block/", "bus/", "bus/pci/", "bus/pci/devices/", "devices/", "devices/system/",
         "devices/system/cpu/", "devices/system/cpu/online", "devices/system/cpu/possible", "devices/system/cpu/inference",
         "power/", POWER].iter().map(|s| String::from(*s)).collect();
+    #[cfg(feature = "gpu")] // T166: the GPU engine switch, as a module parameter
+    v.extend(["module/", "module/nvidia/", "module/nvidia/parameters/", GPU_ENABLE].map(String::from));
     if crate::net::present() {
         v.extend(["class/net/", "class/net/eth0/", "class/net/eth0/statistics/"].map(String::from));
         v.extend(crate::net::SYS_KEYS.iter().map(|k| format!("class/net/eth0/{}", k)));
@@ -68,6 +73,8 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
         "devices/system/cpu/online" | "devices/system/cpu/possible" => range(cpus),
         "devices/system/cpu/inference" => range(smp::threads()),
         POWER => String::from("disk"),
+        #[cfg(feature = "gpu")]
+        GPU_ENABLE => String::from(crate::gpu::param_read()),
         "class/block/vda/size" => format!("{}", crate::blk::size()? / 512),
         "class/block/vda/ro" => String::from("0"),
         "class/block/vda/device" => {

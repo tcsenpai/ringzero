@@ -96,6 +96,11 @@ pub fn logits() -> &'static [f32] {
     unsafe { core::slice::from_raw_parts(ctx(CTX_BUF_LOGITS) as *const f32, ctx(CTX_SAMPLE_N) as usize) }
 }
 
+#[cfg(feature = "gpu")]
+fn logits_mut() -> &'static mut [f32] {
+    unsafe { core::slice::from_raw_parts_mut(ctx(CTX_BUF_LOGITS) as *mut f32, ctx(CTX_SAMPLE_N) as usize) }
+}
+
 pub fn pick_greedy() -> u64 {
     unsafe { argmax_f32(ctx(CTX_BUF_LOGITS) as *const f32, ctx(CTX_SAMPLE_N)) }
 }
@@ -243,10 +248,19 @@ fn run(prompt: &[u8], o: &Opts) -> Stats {
     smp::park_phase(true);
 
     let t0 = smp::rdtsc();
-    forward(unsafe { core::slice::from_raw_parts(ptoks, n as usize) }, 0, true);
+    // T166: with /sys/module/nvidia/parameters/enable = Y (GPU=1 builds) the GPU engine runs this turn and the
+    // logits land in the same buffer, so the sampler below does not change
+    #[cfg(feature = "gpu")]
+    let gpu = crate::gpu::active()
+        && crate::gpu::prefill(unsafe { core::slice::from_raw_parts(ptoks, n as usize) }, logits_mut());
+    #[cfg(not(feature = "gpu"))]
+    let gpu = false;
+    if !gpu {
+        forward(unsafe { core::slice::from_raw_parts(ptoks, n as usize) }, 0, true);
+    }
     pos += n;
     let t1 = smp::rdtsc();
-    if o.margins {
+    if o.margins && !gpu {
         print_state(pos);
     }
     let mut next = pick_next();
@@ -269,6 +283,15 @@ fn run(prompt: &[u8], o: &Opts) -> Stats {
         if pos >= max_seq {
             break;
         }
+        #[cfg(feature = "gpu")]
+        if gpu {
+            if !crate::gpu::decode(next as u32, logits_mut()) {
+                break;
+            }
+        } else {
+            unsafe { transformer_forward(next as u32, pos, 1) };
+        }
+        #[cfg(not(feature = "gpu"))]
         unsafe { transformer_forward(next as u32, pos, 1) };
         crate::net::tick();
         pos += 1;

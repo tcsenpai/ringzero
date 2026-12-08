@@ -61,6 +61,7 @@ flowchart TB
         FLT["fault.rs: fault dump and halt (T112)<br/>NMI to the other CPUs, registers, frame-pointer backtrace<br/>symbolized from the kernel ELF, running slots, last 40 log lines<br/>-> COM1 (direct port writes), framebuffer, 64 KiB RAM area;<br/>next boot: area -> /var/lib/ringzero/crash/last.txt;<br/>guard pages under the boot, run and AP stacks"]
         IDX["memidx.rs: memory index<br/>4096 Q8_0 rows, search = one tp_matmul_q8_0,<br/>score = cos - penalty, BM25 + stopwords, gated RRF fusion,<br/>T72: a date per entry, hub scores from the probe rows,<br/>save / load with a header (/var/lib/ringzero/mem/index.bin, v2)"]
         ENG["engine.rs<br/>FFI, output capture"]
+        GPUR["gpu.rs: GPU=1 builds only (T166)<br/>PCI probe of every bus, BAR0 uncached,<br/>rz_gpu.bin: llm.asm GA10x driver + shim (GSP-RM boot),<br/>qwen35_bm.bin at VA 0x400000: SM86 Qwen3.5 engine,<br/>prefill / decode -> logits for llm.rs,<br/>/proc/driver/nvidia, /sys/module/nvidia/parameters/enable"]
         Q4T["q4test.rs (M7)<br/>boot check: Q4_0 kernel vs Q8_0 kernel<br/>on the unpacked rows, bit-identical"]
     end
 
@@ -96,6 +97,7 @@ flowchart TB
         VBLK["virtio-blk-pci<br/>build/disk.img (512 MiB FAT32)"]
         RTC["CMOS RTC (0x70/0x71)"]
         ACPI["ICH9 PM (S5), 8042 reset"]
+        NVG["NVIDIA GA10x, VFIO passthrough (GPU=1)<br/>GSP-RM 610.43.02, weights + KV in VRAM"]
     end
 
     KMAIN --> IDT & MEM & SMP & CON & FS & LLM & EMB & AGD & AG & SH
@@ -182,6 +184,7 @@ flowchart TB
     AG -- "set_setting" --> SH
     AG -- "y/N confirm" --> SH
     AG --> LLM --> ENG --> TR
+    LLM -- "enable = Y: logits per step" --> GPUR -- "BAR0 MMIO, GPFIFO doorbell,<br/>DMA to the identity arena" --> NVG
     ENG -- "prompt blocks" --> PF
     LLM -- "verify: pending tokens + draft" --> PF
     SH -- "!set spec on|off|N" --> LLM
