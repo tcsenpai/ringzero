@@ -177,6 +177,21 @@ last kernel changes after them (the `/help` text, the snapshot pool fix) were ch
 | 21 | Documented QEMU command (serial) | **pass** | the "How to run" command boots the 4B ISO to the prompt with a fresh disk |
 | 22 | User sign-off after their own runs | **open** | |
 
+## Checks for 0.1.3
+
+Run on 2026-12-08 on the Linux build box, QEMU/KVM, 8 vCPUs, one guest at a time under the VM lock, on the files of
+`tools/release.sh 0.1.3` built from the release commit (47f3b51, tag v0.1.3). This section was written after the tag.
+
+| # | Check | Result | Evidence |
+|---|---|---|---|
+| 1 | Model files in the ISOs | **pass** | `boot/model.asmbin` SHA-256 `7a59253b...0cb17182` (2B systemist, T137 step 18,600) and `00353d93...af2084c1` (4B systemist, T140 step 20,600) |
+| 2 | Boot, both ISOs, BIOS and UEFI, fresh disk (2B at 6G, 4B at 8G) | **pass** | 2B: `SELFTEST PASS` (the systemist golden) on both; 4B: `SELFTEST n/a` (the goldens are the 2B's); banner and `/proc/version` say `0.1.3 beta` and `(Think Twice)`; `layout: new disk` |
+| 3 | rztest (`!run rztest check A "B C"`) | **pass** | `rztest: PASS 24/24` on all four boots |
+| 4 | Guest RAM with the judge | **pass** | `/proc/meminfo` MemAvailable after boot: 4B 8G 751 MiB (BIOS), 702 MiB (UEFI); 2B 6G 694 / 645 MiB |
+| 5 | Upgrade from the 0.1.2 disk | **pass** | 0.1.2 2B ISO on a copy of the 0.1.2 `disk.img`: `/remember colour teal`, `!write /notes/up013.txt`, `!poweroff`. 0.1.3 2B boot: `/facts` lists `colour = teal`, the note reads back, `/agentd` 1 fact and the old journal; the 0.1.2 hibernation image is not resumed (key differs), `settings: no ... defaults`. `!set temperature 0.4`, `!poweroff`; the next boot (0.1.3 4B) logs `settings: 6 values loaded`, the file holds `temperature=0.4` |
+| 6 | tooleval, M45 protocol (4B q4 8G, `SLOT=200`, constrain on, confidence on, fresh disk, 120 s idle) | **reported** (new 4B, not compared for equality) | spike 23/30 correct, 21 first call right, 9 args exact; in-OS 30/32 correct, 29 first call right, info 8/8; calls 37 + 37; malformed 0, schema errors 0, grammar lines not valid 0 |
+| 7 | `tools/surfaces_check.sh`, `tools/spec_gen.py --check` | **pass** | run by `tools/release.sh` |
+
 ## Checks for 0.1.2
 
 Run on 2026-12-01 on the Linux build box, QEMU/KVM, 8 vCPUs, one guest at a time under the VM lock, on `make beta`
