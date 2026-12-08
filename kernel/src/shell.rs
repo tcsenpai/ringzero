@@ -156,7 +156,7 @@ const CMDS: &[Cmd] = &[
     c("bench", SLASH, &[], "64-token decode bench (the conversation is restored after)"),
     c("fill", SLASH, &[], "<tokens>  prefill + decode speed at that context fill"),
     c("gen", SLASH, &[], "<n> <text>  debug: greedy ids + logit margins"),
-    c("prefill", SLASH, &["avx2", "vnni"], "[B] [avx2|vnni]  prompt block (1 = per token, 64 max) and matmul kernel: time the boot prefix + state hash"),
+    c("prefill", SLASH, &["avx2", "vnni", "avx512"], "[B] [avx2|vnni|avx512]  prompt block (1 = per token, 64 max) and matmul kernel: time the boot prefix + state hash"),
     c("spec", SLASH, &[], "[N]  debug: speculative verifier logits for N positions (16) vs one transformer_forward each, and their times"),
     c("multi", SLASH, &[], "[N] [T]  N streams decoded together vs alone: aggregate tok/s, ids and logits the same (T tokens each, 64)"),
 ];

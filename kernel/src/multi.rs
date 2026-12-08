@@ -360,7 +360,7 @@ pub fn bench(arg: &str) {
     print!("{}", crate::console::sgr(crate::console::DIM));
     println!("[multi] {} streams x {} tokens: alone {}.{:02} tok/s per stream; together {}.{:02} tok/s aggregate ({}.{:02}x), {}.{:02} tok/s per stream; passes {} ms, matmuls {} ms ({})",
         n, t, a / 100, a % 100, b / 100, b % 100, b * 100 / a.max(1) / 100, b * 100 / a.max(1) % 100, b / n as u64 / 100, b / n as u64 % 100,
-        all, mm, if unsafe { bmm_vnni } != 0 { "vnni" } else { "avx2" });
+        all, mm, crate::llm::bmm_kernel());
     for s in 0..n {
         let same = ids[s][..t] == ids[MAX_STREAMS + s][..t];
         let mut h = FNV0;
