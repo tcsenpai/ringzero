@@ -44,6 +44,47 @@ extern deltanet_heads_range
 %endif
 %endif
 
+; E9 (upstream llm.asm #153): rows / heads are claimed in chunks from a shared counter (lock xadd on tp_next)
+; instead of one static slice per thread, so a core slowed by the host takes fewer chunks instead of holding up
+; the barrier. Rows and heads are independent: results do not depend on the split.
+%define TP_CHUNK_BYTES 262144           ; max weight bytes of one chunk (stays in L2 while the batched kernel walks its tokens)
+; TP_CHUNKS (rbx = n_threads, tp_M and tp_K set): tp_chunk = ceil(M / (4 n)), capped at TP_CHUNK_BYTES of weight rows
+; for matmul jobs (tp_K = K > 2, or 2 = batched with its K in bmm_k), at least 1; tp_next = 0. Clobbers rax, rcx, rdx.
+%macro TP_CHUNKS 0
+    mov     rax, [rel tp_M]
+    lea     rcx, [rbx*4]
+    add     rax, rcx
+    dec     rax
+    xor     edx, edx
+    div     rcx
+    mov     rcx, [rel tp_K]
+    cmp     rcx, 2
+    jb      %%nocap                     ; 0 attention, 1 DeltaNet heads: no weight rows
+%if FAST_Q8
+    jne     %%k
+    mov     rcx, [rel bmm_k]
+%%k:
+%endif
+    push    rax
+    mov     eax, TP_CHUNK_BYTES
+    xor     edx, edx
+    div     rcx                         ; rows of K bytes in TP_CHUNK_BYTES
+    mov     rcx, rax
+    pop     rax
+    cmp     rax, rcx
+    cmova   rax, rcx
+%%nocap:
+%if FAST_Q8 == 0
+    add     rax, 3
+    and     rax, -4
+%endif
+    mov     ecx, 1
+    cmp     rax, rcx
+    cmovb   rax, rcx
+    mov     [rel tp_chunk], rax
+    mov     qword [rel tp_next], 0
+%endmacro
+
 section .text
 
 global ap_limine_entry
@@ -122,54 +163,20 @@ ap_limine_entry:
     cmp     r12, r8
     jae     .job_done
 
-    ; Deterministic balanced row/head slice [r0, r1) for tid = r12
+    ; dynamic chunks [r0, r1) from the shared tp_next counter
+.grab:
+    mov     r14, [rel tp_chunk]
+    lock xadd [rel tp_next], r14        ; r0
     mov     rcx, [rel tp_M]
-%if FAST_Q8
-    lea     r9, [r8 - 1]                ; N - 1
-    mov     rax, rcx
-    imul    rax, r12
-    add     rax, r9
-    xor     edx, edx
-    div     r8
-    mov     r14, rax                    ; r0
-
-    lea     rax, [r12 + 1]
-    cmp     rax, r8
-    je      .last_slice
-    imul    rax, rcx
-    add     rax, r9
-    xor     edx, edx
-    div     r8
-    mov     r15, rax                    ; r1
-    jmp     .run_slice
-%else
-    mov     r9, rcx
-    shr     r9, 2                       ; blocks4 = M / 4
-
-    mov     rax, r9
-    imul    rax, r12
-    xor     edx, edx
-    div     r8
-    shl     rax, 2
-    mov     r14, rax                    ; r0
-
-    lea     rax, [r12 + 1]
-    cmp     rax, r8
-    je      .last_slice
-    imul    rax, r9
-    xor     edx, edx
-    div     r8
-    shl     rax, 2
-    mov     r15, rax                    ; r1
-    jmp     .run_slice
-%endif
-.last_slice:
-    mov     r15, rcx                    ; r1 = M
+    cmp     r14, rcx
+    jae     .job_done
+    mov     r15, r14
+    add     r15, [rel tp_chunk]
+    cmp     r15, rcx
+    jbe     .run_slice
+    mov     r15, rcx                    ; r1 = min(r0 + chunk, M)
 
 .run_slice:
-    cmp     r15, r14
-    jle     .job_done
-
     mov     rdi, [rel tp_W]
     mov     rsi, [rel tp_x]
     mov     rdx, [rel tp_out]
@@ -187,25 +194,26 @@ ap_limine_entry:
     mov     r8,  r14                    ; r0
     mov     r9,  r15                    ; r1
     call    matmul_q8_0_range
-    jmp     .job_done
+    jmp     .grab
 %if FAST_Q8
 .run_attn:
     mov     rcx, r14                    ; h0
     mov     r8,  r15                    ; h1
     call    gqa_attn_range
+    jmp     .grab
 %ifdef QWEN35
-    jmp     .job_done
 .run_dn:                                ; K == 1: Gated-DeltaNet head job
     mov     rdi, r14                    ; h0
     mov     rsi, r15                    ; h1
     call    deltanet_heads_range
+    jmp     .grab
 %endif
-    jmp     .job_done
 .run_bmm:                               ; K == 2: batched prefill matmul (params in bmm_*)
     mov     rdi, r14
     mov     rsi, r15
     mov     rdx, r12                    ; tid (M7: Q4_0 row buffer)
     call    matmul_q8_0_batch_range
+    jmp     .grab
 %endif
 
 .job_done:
@@ -272,6 +280,7 @@ tp_matmul_q8_0:
     mov     [rel tp_out], rdx
     mov     [rel tp_M], rcx
     mov     [rel tp_K], r8
+    TP_CHUNKS
 
     ; Full memory barrier + broadcast new generation to all spinning APs
     mov     r12d, 1
@@ -288,20 +297,17 @@ tp_matmul_q8_0:
     wrmsr
     inc     qword [rel tp_wakeups]
 .no_wake:
-    ; Run BSP's own slice (tid = 0)
-    mov     rax, [rel tp_M]
-%if FAST_Q8
-    lea     rax, [rax + rbx - 1]
-    xor     edx, edx
-    div     rbx                         ; r1 for tid = 0: ceil(M / N)
-%else
-    shr     rax, 2                      ; blocks4
-    xor     edx, edx
-    div     rbx
-    shl     rax, 2                      ; r1 for tid = 0
-%endif
-    test    rax, rax
-    jz      .wait_workers
+    ; the BSP takes chunks like the APs (tid 0)
+.bsp_grab:
+    mov     r8, [rel tp_chunk]
+    lock xadd [rel tp_next], r8         ; r0
+    mov     r9, [rel tp_M]
+    cmp     r8, r9
+    jae     .wait_workers
+    mov     rax, r8
+    add     rax, [rel tp_chunk]
+    cmp     rax, r9
+    cmovb   r9, rax                     ; r1 = min(r0 + chunk, M)
 
     mov     rdi, [rel tp_W]
     mov     rsi, [rel tp_x]
@@ -317,28 +323,27 @@ tp_matmul_q8_0:
     cmp     rcx, 2
     je      .bsp_bmm
 %endif
-    xor     r8d, r8d                    ; r0 = 0
-    mov     r9,  rax                    ; r1
-    call    matmul_q8_0_range
-    jmp     .wait_workers
+    call    matmul_q8_0_range           ; r8 = r0, r9 = r1
+    jmp     .bsp_grab
 %if FAST_Q8
 .bsp_attn:
-    xor     ecx, ecx                    ; h0 = 0
-    mov     r8,  rax                    ; h1
+    mov     rcx, r8                     ; h0
+    mov     r8,  r9                     ; h1
     call    gqa_attn_range
+    jmp     .bsp_grab
 %ifdef QWEN35
-    jmp     .wait_workers
 .bsp_dn:
-    xor     edi, edi                    ; h0 = 0
-    mov     rsi, rax                    ; h1
+    mov     rdi, r8                     ; h0
+    mov     rsi, r9                     ; h1
     call    deltanet_heads_range
+    jmp     .bsp_grab
 %endif
-    jmp     .wait_workers
 .bsp_bmm:
-    xor     edi, edi                    ; r0 = 0
-    mov     rsi, rax                    ; r1
+    mov     rdi, r8                     ; r0
+    mov     rsi, r9                     ; r1
     xor     edx, edx                    ; tid 0
     call    matmul_q8_0_batch_range
+    jmp     .bsp_grab
 %endif
 
 .wait_workers:
@@ -393,6 +398,7 @@ tp_gqa_attn:
     mov     [rel tp_out], rdx
     mov     [rel tp_M], rcx
     mov     qword [rel tp_K], 0
+    TP_CHUNKS
 
     mov     r12d, 1
     lock xadd dword [rel tp_gen], r12d
@@ -427,6 +433,7 @@ tp_matmul_q8_0_batch:
     mov     rbx, rax
     mov     [rel tp_M], rcx
     mov     qword [rel tp_K], 2
+    TP_CHUNKS
     mov     r12d, 1
     lock xadd dword [rel tp_gen], r12d
     inc     r12d
@@ -451,6 +458,7 @@ tp_deltanet:
     mov     rbx, rax
     mov     [rel tp_M], rdi
     mov     qword [rel tp_K], 1
+    TP_CHUNKS
     mov     r12d, 1
     lock xadd dword [rel tp_gen], r12d
     inc     r12d
@@ -475,6 +483,10 @@ tp_x:              resq 1
 tp_out:            resq 1
 tp_M:              resq 1
 tp_K:              resq 1
+tp_chunk:          resq 1
+
+alignb 64
+tp_next:           resq 1               ; next unclaimed row / head (own cache line)
 
 alignb 64
 tp_n_parked:       resd 1               ; own line: written by parking workers

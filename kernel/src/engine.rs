@@ -19,8 +19,10 @@ unsafe extern "C" {
     /// TSC spent in transformer_prefill / in its batched matmuls (the /prefill profile)
     pub static mut pf_tsc_all: u64;
     pub static mut pf_tsc_mm: u64;
-    /// 1 = AVX-VNNI batched matmul kernel, 0 = AVX2 (both bit-identical to the per-token matmul)
+    /// batched matmul kernel: 2 = AVX-512 VNNI, 1 = AVX-VNNI, 0 = AVX2 (all bit-identical to the per-token matmul)
     pub static mut bmm_vnni: u32;
+    /// what prefill_init found: bit 0 AVX-VNNI, bit 1 AVX-512 VNNI (with the zmm state on in XCR0)
+    pub static mut bmm_caps: u32;
     /// M4.8b: transformer_prefill(.., compute_logits = 2) writes the logits of rows pf_lg0..n-1 here
     pub static mut pf_lg_ptr: u64;
     pub static mut pf_lg_stride: u64;

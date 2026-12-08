@@ -171,7 +171,9 @@ Experimental. It runs in QEMU/KVM with virtio devices; real hardware is on the r
   an LLM inference engine written in assembly that boots on bare metal. ringzero's engine is llm.asm, extended
   for Qwen3.5 (our fork: [tcsenpai/llm.asm](https://github.com/tcsenpai/llm.asm)), and its thread pool comes
   from llm.asm's bare-metal OS. Our Q4_0 per-slot format extension was merged upstream (llm.asm PR #116), and
-  ringzero's `.asmbin` lm_head layout matches upstream's. Without it this project would not exist.
+  ringzero's `.asmbin` lm_head layout matches upstream's. The engine also carries upstream's dynamic-chunk thread
+  pool (#153), exact block sums with one FMA per block (#134), the AVX-512 VNNI prefill kernel (#137) and its
+  bounds guard (#154). Without it this project would not exist.
 - **Daeyeon Son** for [ProbeLogits](https://arxiv.org/abs/2604.11943) and Anima OS, which show what a kernel
   can do when it can read the model's logits directly.
 

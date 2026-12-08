@@ -19,9 +19,9 @@ arguments, a bare `/` or `!` lists them, up/down recall history. The context is 
 KV cache; past 75% fill the agent summarizes the conversation and rebuilds the context from the boot
 snapshot.
 
-Batched prefill (M4.8): prompt tokens go through the engine in blocks of 32 (`transformer_prefill`, AVX-VNNI
-batch matmul), so each weight matrix is read once per block: about 200-226 tok/s instead of 32-46, bit-identical
-state (`/prefill [B] [avx2|vnni]` times the boot prefix and prints the state hash; block 1 is the old path). Boot
+Batched prefill (M4.8): prompt tokens go through the engine in blocks of 32 (`transformer_prefill`, AVX-512 VNNI
+or AVX-VNNI batch matmul), so each weight matrix is read once per block: about 200-226 tok/s instead of 32-46, bit-identical
+state (`/prefill [B] [avx2|vnni|avx512]` times the boot prefix and prints the state hash; block 1 is the old path). Boot
 prefix, agent turns, memory slot, tool results, compaction, consolidation and snapshot replay all use it; decode is
 unchanged. Results: [docs/BATCHED_PREFILL_RESULT.md](docs/BATCHED_PREFILL_RESULT.md).
 
@@ -386,8 +386,10 @@ headless instance: [docs/M47_RESULT.md](docs/M47_RESULT.md) (earlier: [M5b WASI]
 
 Every option is built from the same tree; pick it with `MODEL` and `QUANT` on every `make` command (`make model`,
 `make iso`, `make run-*`). `make model` downloads and exports only the selected model. The CPU must have
-AVX2 + FMA + F16C (the engine refuses to start otherwise); AVX-VNNI, when present, speeds up the batched prompt
-prefill (picked at boot, same results bit for bit). Numbers: 8 vCPU KVM guest on a Ryzen AI 9 HX 370 shared with
+AVX2 + FMA + F16C (the engine refuses to start otherwise); AVX-512 VNNI or AVX-VNNI, when present, speeds up the
+batched prompt prefill (picked at boot, same results bit for bit; the boot turns the AVX-512 state on in XCR0 when
+the CPU has it). Engine changes taken from upstream llm.asm (#153 thread pool, #134 block sums, #137 AVX-512
+prefill, #154) and their measured effect: [docs/research/E9_ENGINE.md](docs/research/E9_ENGINE.md). Numbers: 8 vCPU KVM guest on a Ryzen AI 9 HX 370 shared with
 another guest ([docs/M7_Q4_RESULT.md](docs/M7_Q4_RESULT.md)); quality = KLD and top-1 agreement vs the HF model.
 
 | Option | Edition | Weights | Guest RAM (default) | Host RAM free | Decode tok/s | Prefill tok/s | Quality vs HF |
@@ -566,7 +568,7 @@ Every command, as `!help` and `/help` print it (generated with the /help text fr
 | `/bench` |  | 64-token decode bench (the conversation is restored after) |
 | `/fill` | `<tokens>` | prefill + decode speed at that context fill |
 | `/gen` | `<n> <text>` | debug: greedy ids + logit margins |
-| `/prefill` | `[B] [avx2\|vnni]` | prompt block (1 = per token, 64 max) and matmul kernel: time the boot prefix + state hash |
+| `/prefill` | `[B] [avx2\|vnni\|avx512]` | prompt block (1 = per token, 64 max) and matmul kernel: time the boot prefix + state hash |
 | `/spec` | `[N]` | debug: speculative verifier logits for N positions (16) vs one transformer_forward each, and their times |
 | `/multi` | `[N] [T]` | N streams decoded together vs alone: aggregate tok/s, ids and logits the same (T tokens each, 64) |
 <!-- END generated (commands) -->
