@@ -1,6 +1,6 @@
 # GPU A1 (T166): upstream llm.asm GA10x engine inside ringzero
 
-Status: work in progress. This note is updated as each stage is tested on hardware.
+Status: stages 1-3 pass on an RTX 3080 Laptop (GA104M) in a q35 + OVMF guest (2026-12-08).
 
 ## What it is
 
@@ -98,15 +98,46 @@ prefill, 14.1 tok/s decode. Upstream's own ISO on this card: 177.2 tok/s.
 The two engines do not run the same weights: the CPU `.asmbin` exporter rounds with the fp16 scale and
 round-half-to-even, llama.cpp with the fp32 scale and round-half-away; 0.74 to 0.83 % of the int8 values differ by one
 (checked on three tensors, scales identical). `tools/export_weights.py --q8-round llamacpp` writes an `.asmbin` with
-llama.cpp's rounding (0 differing values on the same tensors); see the next window for the check on identical weights.
+llama.cpp's rounding (0 differing values on the same tensors).
+
+Boot check on identical weights (CPU `.asmbin` exported with `--q8-round llamacpp`, same GGUF on the GPU); the CPU
+golden self-test still passes with this file:
+
+| Prompt | Prefill logits cos | Greedy 16 tokens | Worst of 15 decode steps on the CPU's tokens |
+|---|---:|---|---:|
+| Say hi in 5 words. | 0.999700 | 16/16 | 0.997838 (after `</think>`, id 248045) |
+| Explain how a CPU cache works in 3 concise sentences. | 0.999742 | 16/16 | 0.999750 |
+| List three prime numbers and add them up. | 0.999650 | 16/16 | 0.999488 |
+| What is the capital of France? | 0.999454 | 16/16 | 0.999537 |
+| Write a haiku about the sea. | 0.999882 | 16/16 | 0.999755 |
+
+`GPU CHECK PASS (worst prefill cos 0.999454, worst decode-step cos 0.997838, 0 of 5 prompts diverge at a CPU near
+tie)`. The gate is the T166 one (prefill cosine > 0.999, same greedy tokens; a divergence at a CPU top-2 gap below
+0.05 would be reported as a near tie); the decode-step cosine is reported, not gated. Setting the engine's
+`use_imma` to 0 for the prefill gives the same cosines: prompts this short take the FP16 (HMMA) path already.
+The remaining difference is the engines' arithmetic (FP16 activations and attention on the GPU, FP32 with FP16 KV
+on the CPU).
 
 Fallbacks: the GPU=1 ISO in QEMU without a GPU prints `gpu: no NVIDIA display controller on PCI, CPU engine only`
 and boots on (SELFTEST PASS); with the card but without the gsp.bin module it prints `gpu: no gsp.bin module ...,
 CPU engine only` and boots on (SELFTEST PASS).
 
+## Runtime switch
+
+`/sys/module/nvidia/parameters/enable` (N at boot): Y routes llm.rs single-turn generation (`/gen`, the bench)
+through `gpu::prefill` / `gpu::decode`, which copy the GPU logits into the CPU engine's logits buffer every step, so
+the sampler, temperature and top-p stay the CPU code. Any engine failure sets it back to N and says so. The boot
+check turns it on through the file for its bench run and off again.
+
+## Test protocol
+
+Payloads are staged once on the hypervisor; each iteration ships only the kernel and `limine.conf` and rebuilds the
+ISO there with xorriso (same flags as the Makefile), then one gpu-window run per ISO with `gpu.poweroff` on the
+command line and the end marker `GPU CHECK|CPU engine only|GPU engine off|engine load FAILED|EXCEPTION|panicked`.
+
 ## What is left
 
-- Runtime switch: the agent and the shell still use the CPU engine only; backing `llm.rs` with the GPU ops behind
-  `!set gpu on|off` is the next step.
+- The agent, chat sessions and the boot prefix snapshot stay on the CPU engine: the KV and DeltaNet state live in
+  VRAM, so snapshot, hibernation and multi-session need a GPU-side save/restore.
 - Snapshot, hibernation and chat sessions on the GPU: out of scope (KV and DeltaNet state live in VRAM).
 - `.asmbin` to VRAM loader (today the GPU reads its own GGUF module).

@@ -388,7 +388,7 @@ pub fn check() {
     if rb == 0 {
         return klog!(b'E', "gpu: check: no sysmem for the logits readback");
     }
-    let (mut pass, mut worst, mut ties) = (true, 1.0f64, 0u32);
+    let (mut pass, mut worst, mut ties, mut worst_dec) = (true, 1.0f64, 0u32, 1.0f64);
     let mut toks = [0u32; 512];
     for p in PROMPTS {
         let n = unsafe { crate::engine::tok_build_chat_prompt(p.as_ptr(), toks.as_mut_ptr(), toks.len() as u64, 0, 0) } as usize;
@@ -400,11 +400,15 @@ pub fn check() {
         let cpu_l: Vec<f32> = cl.to_vec();
         let mut cpu = Vec::new();
         let mut margin = Vec::new(); // CPU top-1 minus top-2 logit at each greedy step
+        let mut step_l: Vec<f32> = Vec::new();
         let mut pos = n as u64;
         for _ in 0..N {
             let x = llm::pick_greedy() as u32;
             cpu.push(x);
             margin.push(top2_gap(llm::logits()));
+            if cpu.len() > 1 {
+                step_l.extend_from_slice(llm::logits()); // logits after decode step cpu.len() - 1
+            }
             llm::forward(&[x], pos, true);
             pos += 1;
         }
@@ -454,6 +458,30 @@ pub fn check() {
         let ml = |x: f32| (x * 1000.0) as i64;
         klog!(b'I', "gpu:   first token logits x1000: cpu[{}]={} cpu[{}]={} | gpu[{}]={} gpu[{}]={}",
             c, ml(cpu_l[c]), g, ml(cpu_l[g.min(m - 1)]), c, ml(gl[c]), g, ml(gl[g]));
+        // decode steps on identical inputs: the CPU's greedy tokens fed to the GPU through the llm.rs interface
+        let sn = cl.len();
+        let mut buf = alloc::vec![0f32; sn];
+        let (mut dmin, mut dk) = (1.0f64, 0);
+        let mut steps_ok = prefill(t, &mut buf);
+        for k in 0..N - 1 {
+            if !steps_ok || !decode(cpu[k], &mut buf) {
+                steps_ok = false;
+                break;
+            }
+            let c = cosine(&step_l[k * sn..(k + 1) * sn], &buf);
+            if c < dmin {
+                (dmin, dk) = (c, k);
+            }
+        }
+        unsafe { ENABLED = false };
+        if steps_ok {
+            klog!(b'I', "gpu:   {} decode steps on the CPU's tokens: worst logits cos {}.{:06} (after token {} = id {}, CPU top-2 gap {}.{:03})",
+                N - 1, dmin as u64, ((dmin - dmin as u64 as f64) * 1e6) as u64, dk, cpu[dk], margin[dk + 1] as u64,
+                ((margin[dk + 1] - margin[dk + 1] as u64 as f32) * 1000.0) as u64);
+        }
+        // T166's gate is the prefill cosine and the greedy tokens; the decode-step cosine is reported, not gated
+        pass &= steps_ok;
+        worst_dec = worst_dec.min(dmin);
         // measurement: the same prefill with the engine's INT8-activation paths (IMMA, DP4A) off
         unsafe { (syms::BM_USEIMMA as *mut u8).write_volatile(0) };
         let alt = op(0, 0, 0).is_some() && op(24, t.as_ptr() as u64, n as u64).is_some() && op(32, 0, 0).is_some()
@@ -491,14 +519,19 @@ pub fn check() {
     // the llm.rs interface end to end: the boot bench prompt through gpu::prefill/decode (logits copied per token,
     // the CPU sampler picks), as with /sys/module/nvidia/parameters/enable = Y
     if ok {
-        klog!(b'I', "gpu: bench through the llm.rs engine interface (enable = Y for this run):");
-        unsafe { ENABLED = true };
+        // through the file, as a user would: echo Y > /sys/module/nvidia/parameters/enable
+        const P: &str = "/sys/module/nvidia/parameters/enable";
+        let w = crate::fs::write(P, b"Y\n");
+        let r = crate::fs::read(P, 0, 16).map(|(v, _)| v);
+        klog!(b'I', "gpu: bench through the llm.rs engine interface: write Y to {} -> {:?}, read back {:?}", P, w,
+            r.as_ref().map(|v| core::str::from_utf8(v).unwrap_or("?").trim()));
         let st = llm::bench();
-        ok &= unsafe { ENABLED } && st.n_gen > 0;
-        unsafe { ENABLED = false };
+        ok &= w.is_ok() && unsafe { ENABLED } && st.n_gen > 0;
+        let _ = crate::fs::write(P, b"N\n");
     }
-    klog!(b'I', "GPU CHECK {} (worst cos {}.{:06}, {} of {} prompts diverge at a CPU near tie, gap < {}.{:02})",
-        if pass && ok { "PASS" } else { "FAIL" }, worst as u64, ((worst - worst as u64 as f64) * 1e6) as u64, ties, PROMPTS.len(),
+    klog!(b'I', "GPU CHECK {} (worst prefill cos {}.{:06}, worst decode-step cos {}.{:06}, {} of {} prompts diverge at a CPU near tie, gap < {}.{:02})",
+        if pass && ok { "PASS" } else { "FAIL" }, worst as u64, ((worst - worst as u64 as f64) * 1e6) as u64,
+        worst_dec as u64, ((worst_dec - worst_dec as u64 as f64) * 1e6) as u64, ties, PROMPTS.len(),
         TIE as u64, (TIE * 100.0) as u64 % 100);
     set_state(if pass && ok { "GSP-RM up, Qwen3.5 GPU engine ready, boot check PASS" } else { "GSP-RM up, GPU engine ready, boot check FAIL" });
 }
