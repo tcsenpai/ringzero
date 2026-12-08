@@ -438,6 +438,8 @@ rz_engine:
     mov rdi,r12
     mov eax,0x400000
     call rax
+    mov rax,[m2_vram_cur]
+    mov [vram_info+16],rax              ; VRAM in use after the weight upload
     xor eax,eax
     cmp qword [llm_ops_table+24],0      ; prefill filled in = the engine reached its ready point
     setne al

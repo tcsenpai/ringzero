@@ -832,9 +832,11 @@ ga102_run_m2:
     jz .reg_next
     mov rbx,[rax+0]                     ; base
     mov rcx,[rax+8]                     ; limit
+    push rax                            ; ringzero: the prints below clobber rax (the region pointer)
     show64 k_m2_reg0,rbx
     show64 k_m2_lim,rcx
     call nl
+    pop rax
     ; Skip protected (byte [rax+30]) or blacklisted (byte [rax+31])
     cmp byte [rax+30],0
     jne .reg_next

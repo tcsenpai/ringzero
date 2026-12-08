@@ -372,6 +372,11 @@ pub fn check() {
         klog!(b'I', "{}", s);
         klog!(b'I', "gpu:   cpu {:?}", &cpu[..]);
         klog!(b'I', "gpu:   gpu {:?}", &gpu[..]);
+        // first-token margin: when the two engines pick different first tokens, is it a near tie on both sides?
+        let (c, g) = (cpu[0] as usize, gpu[0] as usize);
+        let ml = |x: f32| (x * 1000.0) as i64;
+        klog!(b'I', "gpu:   first token logits x1000: cpu[{}]={} cpu[{}]={} | gpu[{}]={} gpu[{}]={}",
+            c, ml(cpu_l[c]), g, ml(cpu_l[g.min(m - 1)]), c, ml(gl[c]), g, ml(gl[g]));
     }
     // decode speed: 128 greedy steps after the last prompt
     let t0 = smp::rdtsc();
