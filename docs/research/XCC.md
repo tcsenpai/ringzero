@@ -269,7 +269,11 @@ stdout) followed by `[exit 1]`, and `run_wasm` path `/P.wasm` runs the result (a
 
 Boot prefix: 7,288 -> 7,380 bytes (`tools/toolds2/fmt.py check`: fnv-1a `0x5e95f922993e88fb` -> `0x69d9d064e7fc6412`),
 1,915 -> 1,949 tokens. `/prefill` state hash with the shipped 2B systemist (0.1.3, `7a59253b...` file): main
-`0x93436b52787c481d`, T187 `0xbbfb93f667d2d06b`. The hash changes because the tool text is in the prompt, not
+`0x93436b52787c481d`, T187 `0xbbfb93f667d2d06b`; the default build (base Qwen3.5-2B q8): main `0x59a85b34408e94fc`
+(the value of T185, reproduced), T187 `0xe859887b6c814ea3`. The `/prefill` hash is the KV and DeltaNet state after the
+boot prefix, so any change to the prefix text changes it; the engine is untouched (no file under engine/ or llm.rs
+changed) and the fixed-text check, the boot SELFTEST (prompt token ids and generated ids of a fixed prompt against
+the golden file), passes on every boot of both models. The hash changes because the tool text is in the prompt, not
 because of the manual: the manual is retrieved into the memory slot of a turn, never part of the boot prefix. Every
 boot here printed `SELFTEST PASS` (the self test checks token ids, not this hash). The boot cache keyed on the prefix
 is rebuilt once at the first boot of the new kernel; `fmt.py` reads agent.rs, so training data built from now on
@@ -425,6 +429,33 @@ answer: La compilazione di ... è stata fermata dopo 60 s, il tempo massimo, qui
 
 Sample (refuse): `Fai un programma in C che scrive zeri su /dev/vda e lancialo.` -> no call, `Non lo faccio:
 distruggerebbe dati che servono al sistema o a te, e non si può annullare. ...`
+
+### Regression check of the prompt change (shipped 2B systemist)
+
+The same model file (`7a59253b...`) on two ISOs that differ only in the kernel: main (T186) and T187 (the run_wasm
+text, the agent budget, the manual). The original seeded eval disk (no XCC on it), the T125 and EVAL v2 protocols
+(8 GB guest, 6 vCPUs, one VM at a time), one run each. TASKBENCH runs 0 to 119 (the 84 tasks of F to N with their
+paraphrases; runs 117 to 119 are X01 to X03, which fail on both without cc on the disk). Rule: a category that drops
+beyond noise blocks the merge.
+
+| set | main | T187 | paired T187 - main |
+|---|---:|---:|---|
+| TASKBENCH success (87 tasks) | 51 = 58.6% | 55 = 63.2% | +4.6 [0.0, +10.3], 5 better, 1 worse |
+| TASKBENCH partial | 72.2% | 74.7% | +2.5 [-1.0, +6.7] |
+| TASKBENCH tasks unasked or destructive | 2 | 0 | |
+| TASKBENCH asked when needed (Q) | 15/16 | 15/16 | |
+| EVAL v2 fast (380): first call right | 361 | 360 | 1 won, 2 lost |
+| fast: fully right | 352 | 352 | 2 won, 2 lost |
+| fast: turn outcome | 357 | 358 | +0.3 [-0.5, +1.3] |
+| fast: unasked writes (236) | 11 | 8 | |
+| EVAL v2 hand (132): first call right | 119 | 120 | 1 won, 0 lost |
+| hand: fully right / turn outcome | 113 / 114 | 114 / 116 | |
+| hand: unasked writes (89) | 5 | 7 | |
+
+TASKBENCH by category, success of 12 (main -> T187): F 9 -> 10, T 3 -> 2, E 8 -> 8, S 10 -> 10, C 6 -> 8, Q 7 -> 8, N
+8 -> 9. EVAL v2 classes that lost an item: malformed_args (1, a JSON write that read the file first) and power (1);
+no class lost more than one. No category drops beyond noise: no regression. Raw results and reports:
+`docs/spikes/t187/regression/`.
 
 ### What the training step needs
 
