@@ -65,25 +65,26 @@ where the asmbin keeps them in f32, so the two engines do not run bit-identical 
 
 | Conversation | Context ids CPU / GPU | Agreement | Turn ms CPU | Turn ms GPU | Fallback run |
 |---|---:|---|---|---|---|
-| What is 17 times 23? Answer with the number only. | 35 / 35 | identical | 780 | 453 | taken over, state = replay |
-| Which kernel version does this machine run? + Say that again in one short sentence. | 193 / 193 | differ at token 140 (second turn's answer), CPU top-2 gap 0.021, the GPU's token is the CPU's #2 | 4138, 1740 | 1027, 250 | taken over, state = replay |
-| How many CPUs does this machine have? | 895 / 895 | identical (two tool rounds, an 827-token tool result) | 11703 | 3250 | taken over, state = replay |
+| What is 17 times 23? Answer with the number only. | 35 / 35 | identical | 798 | 444 | taken over, state = replay |
+| Which kernel version does this machine run? + Say that again in one short sentence. | 193 / 193 | differ at token 140 (second turn's answer), CPU top-2 gap 0.021, the GPU's token is the CPU's #2 | 4208, 1763 | 1038, 252 | taken over, state = replay |
+| How many CPUs does this machine have? | 895 / 892 | differ at token 877 (after an 827-token tool result), CPU top-2 gap 0.024, the GPU's token is the CPU's #2 | 12428 | 3235 | taken over, state = replay |
 
-`GPU AGENT CHECK PASS (2 of 3 conversations identical CPU vs GPU, 1070 of 1123 context tokens identical before the
-first difference; fallback ok)`. The single-turn boot check of A1 on this pair prints `GPU CHECK FAIL`: prefill
-cosine 0.99967 to 0.99991 (all above 0.999), but one prompt's greedy tokens split at token 3 where the CPU top-2 gap
-is 0.106, above the 0.05 near-tie line (worst decode-step cosine 0.99455).
+`GPU AGENT CHECK PASS (1 of 3 conversations identical CPU vs GPU, 1052 of 1123 context tokens identical before the
+first difference; fallback ok)`. On the previous run the third conversation was identical (895 / 895): the GPU's
+pick at that near tie is not stable from boot to boot. The single-turn boot check of A1 on this pair prints
+`GPU CHECK FAIL`: prefill cosine 0.99967 to 0.99991 (all above 0.999), but one prompt's greedy tokens split at
+token 3 where the CPU top-2 gap is 0.106, above the 0.05 near-tie line (worst decode-step cosine 0.99455).
 
 ### Base Qwen3.5-2B (`--q8-round llamacpp` asmbin and the same GGUF, bit-identical int8)
 
 | Conversation | Context ids CPU / GPU | Agreement | Turn ms CPU | Turn ms GPU | Fallback run |
 |---|---:|---|---|---|---|
-| What is 17 times 23? Answer with the number only. | 35 / 35 | differ at token 30 (the answer's first token), CPU top-2 gap 1.653, the GPU's token is the CPU's #4 | 810 | 459 | taken over, state = replay |
-| Which kernel version does this machine run? + Say that again in one short sentence. | 203 / 205 | differ at token 32 (preface wording), CPU top-2 gap 0.050, the GPU's token is the CPU's #2; same tool call, same final answer | 4745, 913 | 1144, 278 | taken over, state = replay |
-| How many CPUs does this machine have? | 875 / 875 | identical | 11639 | 3156 | taken over, state = replay |
+| What is 17 times 23? Answer with the number only. | 35 / 35 | identical | 817 | 444 | taken over, state = replay |
+| Which kernel version does this machine run? + Say that again in one short sentence. | 203 / 205 | differ at token 32 (preface wording), CPU top-2 gap 0.050, the GPU's token is the CPU's #2; same tool call, same final answer | 4687, 871 | 1140, 278 | taken over, state = replay |
+| How many CPUs does this machine have? | 875 / 875 | identical | 11362 | 3144 | taken over, state = replay |
 
-`GPU AGENT CHECK PASS (1 of 3 conversations identical CPU vs GPU, 937 of 1115 context tokens identical before the
-first difference; fallback ok)`, the same on two runs.
+`GPU AGENT CHECK PASS (2 of 3 conversations identical CPU vs GPU, 942 of 1115 context tokens identical before the
+first difference; fallback ok)`.
 
 ### Reading the numbers
 
@@ -93,11 +94,47 @@ first difference; fallback ok)`, the same on two runs.
   second turn (the first turn, saved on the GPU, is replayed by the snapshot restore).
 - Speed: the GPU turn times include the boot-prefix re-prefill of every new conversation (about 0.28 s). Inside
   agent turns the GPU decodes at 108 to 153 tok/s (CPU 6 to 35 tok/s with speculation) and prefills an 827-token
-  tool result in 142 ms (5819 tok/s; CPU 6804 ms, 122 tok/s). The longest conversation takes 3.2 s instead of 11.7 s.
-- Parity: most differences sit at CPU near ties (gap 0.05 or below, GPU token = CPU #2). One does not: the base 2B
-  arithmetic answer, prefilled at position 1950 after the 1915-token prefix, where the GPU picks the CPU's 4th
-  token across a 1.65 logit gap. A1 measured logits only on short prompts from position 0; the logits cosine at
-  long context is not measured yet (open item below).
+  tool result in 142 ms (5819 tok/s; CPU 6804 ms, 122 tok/s). The longest conversation takes 3.2 s instead of 12 s.
+- Parity: every difference left is at a CPU near tie (top-2 gap 0.050 or below) and the GPU picks the CPU's second
+  token.
+
+## F18: the long-context gap was a ringzero bug, not the engine
+
+The first A2 runs showed one difference that was not a near tie: base 2B, "17 times 23", the GPU picked the CPU's
+4th token across a 1.65 logit gap. Cause: `gpu::ctx_forward` trusted its own copy of the GPU position (`GPOS`), but
+`/gen`, the bench and the boot check run the engine without going through it. The first GPU conversation after the
+boot check started from `GPOS` = 0 with the engine at position 88 (the bench's sequence), so the boot prefix was
+prefilled at positions 88 to 2003, on top of the bench's DeltaNet state. Later conversations were not affected
+(their reset path was taken). Fix: the reset condition also compares the engine's own `position` (exported
+symbol). With it, that conversation is identical on both models.
+
+Measurement (`gpu.longcheck`, `gpu::long_check`): CPU and GPU logits on identical ids (boot prefix, the
+"17 times 23" turn, then a long user text), both engines run incrementally to each checkpoint:
+
+| Position | Base 2B cos | Base max abs diff | Systemist cos | Systemist max abs diff | Top-1 (both models) |
+|---:|---:|---:|---:|---:|---|
+| 1 | 0.99979 | 0.22 | 0.99979 | 0.23 | same |
+| 16 | 0.99715 | 0.99 | 0.99666 | 1.19 | same |
+| 64 | 0.99867 | 0.67 | 0.99933 | 0.39 | same |
+| 256 | 0.99712 | 0.87 | 0.99934 | 0.49 | same |
+| 512 | 0.99893 | 0.52 | 0.99919 | 0.48 | same |
+| 513 | 0.99759 | 1.26 | 0.99902 | 0.85 | same |
+| 1024 | 0.99825 | 0.76 | 0.99845 | 0.49 | same |
+| 1536 | 0.99506 | 2.37 | 0.99632 | 1.62 | same |
+| 1915 | 0.98967 | 1.70 | 0.99850 | 0.77 | same |
+| 1945 (answer) | 0.99780 | 0.89 | 0.99842 | 0.58 | same (base: 16 by 1.48 on the GPU, 1.65 on the CPU) |
+| 2500 | 0.99944 | 0.57 | 0.99983 | 0.26 | same |
+| 3000 | 0.99983 | 0.45 | 0.99993 | 0.39 | same |
+| 4096 | 0.99956 | 0.57 | 0.99976 | 0.36 | same |
+
+Top-5 overlap is 4 or 5 of 5 everywhere. The difference does not grow with position: it moves with the content
+(lowest at the end of the system prompt) and is back to 0.9996 to 0.9999 at 2500 to 4096. At 1945 the GPU gives the
+same top-1 whichever way it gets there: one prefill call (flash attention for the 512-aligned chunks), the agent's
+path (two single-id forwards, then the turn), one id at a time, or a decode step at 1944 (stripes attention above
+1024); cos 0.998 to 0.9993 on all of them, the agent path twice with the same bytes. The engine's long-context code
+(FP16 KV like the CPU, FP32 RoPE angles from the host, FP32 DeltaNet state token by token, the stripes and flash
+attention paths) shows no position-dependent fault; the residual gap is FP16 arithmetic. Upstream ships no test
+above 1000 positions in the vendored tree. Verdict: precision only, nothing to report upstream.
 
 ## Default build
 
@@ -109,4 +146,3 @@ first difference; fallback ok)`, the same on two runs.
 - Speculative decoding and the background stream on the GPU (both need DeltaNet state copies in VRAM).
 - `.asmbin` to VRAM loader (the GPU still reads its own GGUF module); it would also give the GPU the asmbin's f32
   `ssm_alpha`/`ssm_beta`.
-- Logits cosine CPU vs GPU after a long context (the boot prefix), to explain the base 2B difference at a 1.65 gap.
