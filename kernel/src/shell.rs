@@ -44,14 +44,19 @@ fn poll_input() {
         let Some(c) = kbd::getc() else { break };
         match c {
             '\u{3}' => unsafe { INTR = true },
-            kbd::UP => b"\x1b[A".iter().copied().for_each(push),
-            kbd::DOWN => b"\x1b[B".iter().copied().for_each(push),
-            c if (kbd::F1..='\u{E004}').contains(&c) => crate::gs::show(crate::gs::AGENT + (c as usize - kbd::F1 as usize)),
-            c => {
-                crate::gs::follow(); // T76a: typing shows the tab the prompt is in
-                let mut u = [0u8; 4];
-                c.encode_utf8(&mut u).bytes().for_each(push);
-            }
+            c if (kbd::F1..=kbd::F9).contains(&c) => crate::gs::fkey(c as usize - kbd::F1 as usize),
+            // T76c: keys go to the focused tab or panel; the console tabs pass them on to the shell
+            c => match crate::gs::key(c) {
+                crate::gs::Key::Done => {}
+                crate::gs::Key::Intr => unsafe { INTR = true },
+                crate::gs::Key::Shell if c == kbd::UP => b"\x1b[A".iter().copied().for_each(push),
+                crate::gs::Key::Shell if c == kbd::DOWN => b"\x1b[B".iter().copied().for_each(push),
+                crate::gs::Key::Shell => {
+                    crate::gs::follow(); // T76a: typing shows the tab the prompt is in
+                    let mut u = [0u8; 4];
+                    c.encode_utf8(&mut u).bytes().for_each(push);
+                }
+            },
         }
     }
 }

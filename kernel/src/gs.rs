@@ -5,6 +5,8 @@
 // 60 per second, gauges at most 10 per second; nothing parks or takes engine workers. The console becomes the
 // center panel: three tabs (agent, shell, log), the one written to is the route, the one shown is the view.
 // Off by default (kernel command line `gui`, /sys/module/ringzero/parameters/gui); off, nothing here runs.
+// T76c: a PS/2 mouse cursor (drawn over the frame with a save-under, a move redraws no surface), focus and clicks
+// (tabs, file entries), app tabs after the console tabs: a WASI program's /dev/gs/new, or a text viewer.
 use crate::console::{self, Fb};
 use crate::smp;
 use alloc::string::String;
@@ -81,12 +83,14 @@ pub struct Surface {
     dmg: Option<(usize, usize, usize, usize)>,
     /// rows scrolled so far (T76b: a mark survives scrolling)
     scrolls: usize,
+    /// T76c: an outline around cells (col, row, width), drawn over them: the file strip's selection
+    hl: Option<(usize, usize, usize)>,
 }
 
 impl Surface {
     fn new(x: usize, y: usize, cols: usize, rows: usize) -> Self {
         let blank = Cell { ch: ' ', fg: FG, bg: BG, bold: false };
-        Surface { x, y, cols, rows, bg: BG, cells: vec![blank; cols * rows], cx: 0, cy: 0, prims: Vec::new(), dmg: None, scrolls: 0 }
+        Surface { x, y, cols, rows, bg: BG, cells: vec![blank; cols * rows], cx: 0, cy: 0, prims: Vec::new(), dmg: None, scrolls: 0, hl: None }
     }
 
     fn blank(&self) -> Cell {
@@ -142,6 +146,16 @@ impl Surface {
             self.damage(b.0 / cw, b.1 / LH, b.2.div_ceil(cw), b.3.div_ceil(LH));
         }
         self.prims[i] = p;
+    }
+
+    /// T76c: move the outline (old and new cells damaged).
+    fn highlight(&mut self, h: Option<(usize, usize, usize)>) {
+        if self.hl != h {
+            for (c, r, w) in [self.hl, h].into_iter().flatten() {
+                self.damage(c, r, c + w, r + 1);
+            }
+            self.hl = h;
+        }
     }
 
     /// Everything blank, cursor home, no primitives.
@@ -258,9 +272,95 @@ struct Gs {
     cl_us: (u64, u64),
     /// where the shell's last prompt started: (tab, col, row, scrolls)
     mark: (usize, usize, usize, usize),
+    /// T76c: app tabs (surfaces N.. in tab order), ids handed out so far
+    apps: Vec<App>,
+    app_ids: u32,
+    /// where keys go: the shown tab, or the file strip after a click on it
+    focus: Focus,
+    /// the file strip's selected entry and the listing generation it belongs to
+    sel: Option<(usize, u64)>,
+    /// the mouse cursor: position, shown (a mouse sent a packet), where it is drawn and the pixels under it
+    cur: (usize, usize),
+    cur_on: bool,
+    cur_drawn: Option<(usize, usize)>,
+    cur_save: [u32; CUR_W * CUR_H],
+    cur_moved: bool,
+    /// cursor moves drawn and their cost (restore + draw) in us: last, max; buttons held; clicks, the last one's target
+    cur_moves: u64,
+    cur_us: (u64, u64),
+    btn: u8,
+    clicks: u64,
+    last_click: (u64, usize, String),
+    /// tab switches by F-key or click, and the last one
+    switches: u64,
+    last_switch: String,
 }
 
 unsafe impl Send for Gs {}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Focus {
+    View,
+    Files,
+}
+
+/// T76c: an app tab. A WASI program's (it lives while its /dev/gs/new file is open; `ev` holds input events not
+/// read yet) or a text viewer's (the kernel draws `text` from line `top`; Ctrl-Q closes it).
+struct App {
+    id: u32,
+    name: String,
+    kind: AppKind,
+    s: Surface,
+    ev: String,
+}
+
+enum AppKind {
+    Wasi(String),
+    Viewer { path: String, text: Vec<String>, top: usize },
+}
+
+/// Most app tabs at once (F4 to F9).
+const MAX_APPS: usize = 6;
+/// Pending input events per WASI app tab (bytes); older ones are dropped first.
+const EV_MAX: usize = 4096;
+
+/// The mouse cursor, an arrow: X outline, W fill.
+const CUR_W: usize = 10;
+const CUR_H: usize = 16;
+const CURSOR: [&[u8; CUR_W]; CUR_H] = [
+    b"X.........", b"XX........", b"XWX.......", b"XWWX......", b"XWWWX.....", b"XWWWWX....", b"XWWWWWX...", b"XWWWWWWX..",
+    b"XWWWWWWWX.", b"XWWWWWWWWX", b"XWWWWWXXXX", b"XWWXWWX...", b"XWX.XWWX..", b"XX..XWWX..", b"X....XWWX.", b".....XXX..",
+];
+
+/// Save the pixels under the cursor at (x, y), then draw it (clipped at the screen edge).
+fn cursor_draw(fb: &Fb, x: usize, y: usize, save: &mut [u32; CUR_W * CUR_H]) {
+    for (r, row) in CURSOR.iter().enumerate() {
+        for (c, &k) in row.iter().enumerate() {
+            let (px, py) = (x + c, y + r);
+            if px < fb.width && py < fb.height {
+                let p = unsafe { fb.addr.add(py * fb.pitch + px * 4) as *mut u32 };
+                save[r * CUR_W + c] = unsafe { p.read_volatile() };
+                match k {
+                    b'X' => unsafe { p.write_volatile(0x000000) },
+                    b'W' => unsafe { p.write_volatile(0xFFFFFF) },
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Put back what cursor_draw saved.
+fn cursor_restore(fb: &Fb, x: usize, y: usize, save: &[u32; CUR_W * CUR_H]) {
+    for r in 0..CUR_H {
+        for c in 0..CUR_W {
+            let (px, py) = (x + c, y + r);
+            if px < fb.width && py < fb.height {
+                unsafe { (fb.addr.add(py * fb.pitch + px * 4) as *mut u32).write_volatile(save[r * CUR_W + c]) };
+            }
+        }
+    }
+}
 
 static GS: Mutex<Option<Gs>> = Mutex::new(None);
 /// Decode tok/s x 100 of the last generations (llm::print_speed), oldest first.
@@ -330,8 +430,18 @@ fn draw_prim(fb: &Fb, clip: (usize, usize, usize, usize), ox: usize, oy: usize, 
 }
 
 impl Gs {
+    /// Surface i: the fixed ones, then the app tabs.
+    fn sf(&mut self, i: usize) -> &mut Surface {
+        if i < N { &mut self.s[i] } else { &mut self.apps[i - N].s }
+    }
+
+    fn sr(&self, i: usize) -> &Surface {
+        if i < N { &self.s[i] } else { &self.apps[i - N].s }
+    }
+
     fn visible(&self, i: usize) -> bool {
-        self.s[i].cols > 0 && self.s[i].rows > 0 && (i < AGENT || i == self.view)
+        let s = self.sr(i);
+        s.cols > 0 && s.rows > 0 && (i < AGENT || i == self.view)
     }
 
     /// Redraw the damaged cells of the visible surfaces (everything after a layout or view change); returns the
@@ -347,23 +457,31 @@ impl Gs {
             n += (self.fb.width * self.fb.height) as u64;
             self.full = false;
         }
-        for i in 0..N {
-            if !self.visible(i) {
+        let vis: Vec<bool> = (0..N + self.apps.len()).map(|i| self.visible(i)).collect();
+        let Gs { fb, s, apps, .. } = self;
+        for (i, s) in s.iter_mut().chain(apps.iter_mut().map(|a| &mut a.s)).enumerate() {
+            if !vis[i] {
                 continue;
             }
-            let s = &mut self.s[i];
             let Some((c0, r0, c1, r1)) = s.dmg.take() else { continue };
             let clip = (s.x + c0 * cw, s.y + r0 * LH, s.x + c1 * cw, s.y + r1 * LH);
-            fill(&self.fb, clip.0, clip.1, clip.2 - clip.0, clip.3 - clip.1, s.bg);
+            fill(fb, clip.0, clip.1, clip.2 - clip.0, clip.3 - clip.1, s.bg);
             for p in s.prims.iter().flatten() {
-                draw_prim(&self.fb, clip, s.x, s.y, p);
+                draw_prim(fb, clip, s.x, s.y, p);
             }
             for r in r0..r1 {
                 for c in c0..c1 {
                     let cell = s.cells[r * s.cols + c];
                     if cell.ch != ' ' || cell.bg != s.bg {
-                        console::glyph(&self.fb, s.x + c * cw, s.y + r * LH, cell.ch, cell.fg, cell.bg, cell.bold);
+                        console::glyph(fb, s.x + c * cw, s.y + r * LH, cell.ch, cell.fg, cell.bg, cell.bold);
                     }
+                }
+            }
+            if let Some((c, r, w)) = s.hl {
+                // T76c: the outline, over the glyphs
+                let (x, y, w) = (s.x + c * cw, s.y + r * LH, w * cw);
+                for (x, y, w, h) in [(x, y, w, 1), (x, y + LH - 1, w, 1), (x, y, 1, LH), (x + w - 1, y, 1, LH)] {
+                    fill_clip(fb, clip, x, y, w, h, FG);
                 }
             }
             n += ((clip.2 - clip.0) * (clip.3 - clip.1)) as u64;
@@ -372,15 +490,33 @@ impl Gs {
     }
 
     fn dirty(&self) -> bool {
-        self.full || (0..N).any(|i| self.visible(i) && self.s[i].dmg.is_some())
+        self.full || self.cur_moved || (0..N + self.apps.len()).any(|i| self.visible(i) && self.sr(i).dmg.is_some())
     }
 
-    /// One timed frame (counted in /proc/gs).
+    /// One timed frame (counted in /proc/gs/status). T76c: the cursor comes off first and goes back on last, so
+    /// the frame never draws over it and its save-under stays right.
     fn frame(&mut self) -> u64 {
         let t = smp::rdtsc();
         let full = self.full;
+        if let Some((x, y)) = self.cur_drawn.take() {
+            cursor_restore(&self.fb, x, y, &self.cur_save);
+        }
+        let tc = smp::rdtsc() - t;
         self.pixels += self.flush();
-        let dt = smp::rdtsc() - t;
+        let t1 = smp::rdtsc();
+        if self.cur_on {
+            let (x, y) = self.cur;
+            cursor_draw(&self.fb, x, y, &mut self.cur_save);
+            self.cur_drawn = Some((x, y));
+        }
+        let t2 = smp::rdtsc();
+        if self.cur_moved {
+            self.cur_moved = false;
+            self.cur_moves += 1;
+            let us = smp::tsc_to_us(tc + t2 - t1);
+            self.cur_us = (us, self.cur_us.1.max(us));
+        }
+        let dt = t2 - t;
         self.last_frame = t;
         self.frames += 1;
         self.full_frames += full as u64;
@@ -389,19 +525,22 @@ impl Gs {
         dt
     }
 
+    /// The tab bar: the console tabs, then the app tabs, the shown one in the accent color.
     fn tabs(&mut self) {
-        let view = self.view;
+        let shown = bar_of(self.view);
+        let names: Vec<String> = TAB_NAMES.iter().map(|n| String::from(*n)).chain(self.apps.iter().map(|a| a.name.clone())).collect();
         let s = &mut self.s[TABS];
+        s.clear_row(0, 0);
         let mut col = 1;
-        for (k, name) in TAB_NAMES.iter().enumerate() {
-            let on = AGENT + k == view;
+        for (k, name) in names.iter().enumerate() {
+            let on = k == shown;
             let (fg, bg) = if on { (0xFFFFFF, ACCENT) } else { (GRAY, s.bg) };
             for (j, ch) in format!(" {} ", name).chars().enumerate() {
                 s.set(col + j, 0, Cell { ch, fg, bg, bold: on });
             }
-            col += name.len() + 3;
+            col += name.chars().count() + 3;
         }
-        let hint = "F1 F2 F3";
+        let hint = if self.apps.is_empty() { "F1 F2 F3" } else { "F1-F9, Ctrl-Q closes an app" };
         if s.cols > col + hint.len() + 1 {
             s.text(s.cols - hint.len() - 1, 0, hint, GRAY, false);
         }
@@ -424,6 +563,11 @@ impl Gs {
                 *b = 0;
             }
             self.last_sec = now;
+        }
+        // T76c: a new listing drops the selection's outline (whoever draws the strip)
+        let gen = DIR.lock().3;
+        if self.s[FILES].hl.is_some() && self.sel.is_none_or(|s| s.1 != gen) {
+            self.select(None, gen);
         }
         for p in [LEFT, EVENTS, NET, FILES] {
             if self.own[p] != Own::Kernel || self.s[p].cols == 0 || !(sec || p == FILES) {
@@ -660,6 +804,9 @@ const FAILS: u8 = 3;
 /// At the idle shell prompt (shell::readline, nothing typed): once a second, run /bin/gspanel for each panel the
 /// WASI runner owns. A failing, slow (budget) or missing program puts the panel back on the native code.
 pub fn idle() {
+    if on() {
+        open_pending(); // T76c
+    }
     let now = smp::rdtsc();
     if !on() || now - LAST_RUN.load(Relaxed) < smp::TSC_HZ.load(Relaxed) {
         return;
@@ -776,7 +923,9 @@ fn layout(fb: Fb) -> Gs {
         last_us: 0, max_us: 0, cpu: 0, since: now, t0: (crate::sys::unix_time(), now), spark: Vec::new(),
         own: [Own::Kernel; 4], wasi_us: [(0, 0); 4], fails: [0; 4], wasi_ok: None, upd: [(0, 0); 4], busy: vec![0; cpus], load: vec![Vec::new(); cpus], last_sec: 0, net0: None,
         rx: Vec::new(), tx: Vec::new(), ev: None, dir: u64::MAX, cmds: 0, refused: 0, why: String::new(), cl_us: (0, 0),
-        mark: (usize::MAX, 0, 0, 0),
+        mark: (usize::MAX, 0, 0, 0), apps: Vec::new(), app_ids: 0, focus: Focus::View, sel: None, cur: (w / 2, h / 2),
+        cur_on: false, cur_drawn: None, cur_save: [0; CUR_W * CUR_H], cur_moved: false, cur_moves: 0, cur_us: (0, 0), btn: 0,
+        clicks: 0, last_click: (0, usize::MAX, String::from("none")), switches: 0, last_switch: String::from("none"),
     };
     for p in [LEFT, EVENTS, NET, FILES] {
         g.native(p);
@@ -803,6 +952,10 @@ pub fn enable() -> Result<(), &'static str> {
     g.tabs();
     g.gauges(smp::rdtsc());
     *GS.lock() = Some(g);
+    // T76c: the mouse comes on with the GUI (polled; none answering is fine, the keyboard still drives it)
+    if !crate::mouse::enable() {
+        crate::log::record(b'I', "gs:   no PS/2 mouse answered on the aux port: keyboard only");
+    }
     ROUTE.store(AGENT, Relaxed);
     ON.store(true, Relaxed);
     tick();
@@ -867,10 +1020,384 @@ pub fn route(t: usize) -> usize {
 /// Show tab t.
 pub fn show(t: usize) {
     if let Some(g) = GS.lock().as_mut() {
-        if g.view != t {
-            g.view = t;
-            g.s[t].damage_all();
-            g.tabs();
+        g.show(t);
+    }
+}
+
+impl Gs {
+    fn show(&mut self, t: usize) {
+        if self.view != t && t < N + self.apps.len() {
+            self.view = t;
+            self.sf(t).damage_all();
+            self.tabs();
+        }
+    }
+
+    fn switched(&mut self, t: usize, how: &str) {
+        self.switches += 1;
+        self.last_switch = format!("{} ({})", tab_name(self, t), how);
+    }
+
+    /// The center area (every console and app tab has the agent tab's place).
+    fn center(&self) -> (usize, usize, usize, usize) {
+        let (s, cw) = (&self.s[AGENT], console::cell_w());
+        (s.x, s.y, s.cols * cw, s.rows * LH)
+    }
+
+    fn app(&mut self, id: u32) -> Option<usize> {
+        self.apps.iter().position(|a| a.id == id)
+    }
+
+    /// Remove app tab k: its surface goes; the view moves to the console tab the output goes to, if it showed it.
+    fn close(&mut self, k: usize) {
+        self.apps.remove(k);
+        let v = N + k;
+        if self.view == v {
+            self.view = N; // not a tab: show() below always switches
+            self.show(ROUTE.load(Relaxed));
+        } else if self.view > v {
+            self.view -= 1;
+        }
+        self.focus = Focus::View;
+        self.tabs();
+    }
+
+    /// A new app tab, shown and focused; None when MAX_APPS are open.
+    fn open(&mut self, name: &str, kind: AppKind) -> Option<u32> {
+        if self.apps.len() >= MAX_APPS {
+            return None;
+        }
+        let a = &self.s[AGENT];
+        self.app_ids += 1;
+        let id = self.app_ids;
+        let s = Surface::new(a.x, a.y, a.cols, a.rows);
+        self.apps.push(App { id, name: name.chars().take(16).collect(), kind, s, ev: String::new() });
+        self.focus = Focus::View;
+        self.show(N + self.apps.len() - 1);
+        self.tabs();
+        Some(id)
+    }
+
+    /// A viewer tab's text from its `top` line, the last row a status line.
+    fn draw_viewer(&mut self, k: usize) {
+        let a = &mut self.apps[k];
+        let AppKind::Viewer { path, text, top } = &a.kind else { return };
+        let s = &mut a.s;
+        let rows = s.rows.saturating_sub(1);
+        for r in 0..rows {
+            let line: String = text.get(top + r).map_or("", |l| l.as_str()).chars().map(|c| if c.is_control() { ' ' } else { c }).take(s.cols).collect();
+            s.clear_row(line.chars().count(), r);
+            s.text(0, r, &line, FG, false);
+        }
+        let st = format!("{}  lines {}-{} of {}  Up/Down, Space: scroll  Ctrl-Q: close", path, (top + 1).min(text.len()),
+            (top + rows).min(text.len()), text.len());
+        s.clear_row(0, rows);
+        s.text(0, rows, &st, GRAY, false);
+    }
+
+    /// The file strip's entry under cell (col, row): its index in DIR, if one is drawn there.
+    fn entry_at(&self, col: usize, row: usize, n: usize) -> Option<usize> {
+        let s = &self.s[FILES];
+        let rows = s.rows.saturating_sub(2);
+        let slots = (s.cols.saturating_sub(1) / FILE_W).max(1) * rows;
+        if row < 2 || col < 1 || rows == 0 {
+            return None;
+        }
+        let i = (col - 1) / FILE_W * rows + (row - 2);
+        // the last slot says "+N more" when the listing does not fit
+        (i < n && !(i + 1 == slots && n > slots)).then_some(i)
+    }
+
+    /// Select entry i of the file strip (None: no selection), outlined.
+    fn select(&mut self, i: Option<usize>, dir_gen: u64) {
+        self.sel = i.map(|i| (i, dir_gen));
+        let rows = self.s[FILES].rows.saturating_sub(2).max(1);
+        self.s[FILES].highlight(i.map(|i| (1 + i / rows * FILE_W, 2 + i % rows, FILE_W - 1)));
+    }
+
+    /// A click at screen pixel (x, y): a tab, the center (focus; a WASI app gets `click COL ROW`), a file entry
+    /// (select; a second click on it within half a second opens it). Returns what to open, for the idle prompt.
+    fn click(&mut self, x: usize, y: usize) -> Option<Open> {
+        let cw = console::cell_w();
+        let inside = |s: &Surface| x >= s.x && y >= s.y && x < s.x + s.cols * cw && y < s.y + s.rows * LH;
+        let now = smp::rdtsc();
+        self.clicks += 1;
+        if inside(&self.s[TABS]) {
+            let col = (x - self.s[TABS].x) / cw;
+            let mut at = 1;
+            let names = TAB_NAMES.iter().map(|n| n.len()).chain(self.apps.iter().map(|a| a.name.chars().count()));
+            for (k, len) in names.enumerate() {
+                if col >= at && col < at + len + 2 {
+                    let t = if k < 3 { AGENT + k } else { N + k - 3 };
+                    self.focus = Focus::View;
+                    self.show(t);
+                    self.switched(t, "click");
+                    self.last_click = (now, usize::MAX, format!("tab {}", tab_name(self, t)));
+                    return None;
+                }
+                at += len + 3;
+            }
+            self.last_click = (now, usize::MAX, String::from("tab bar (no tab)"));
+            return None;
+        }
+        let (cx, cy, cwid, chei) = self.center();
+        if x >= cx && y >= cy && x < cx + cwid && y < cy + chei {
+            self.focus = Focus::View;
+            let (col, row) = ((x - cx) / cw, (y - cy) / LH);
+            let name = tab_name(self, self.view);
+            if self.view >= N {
+                let a = &mut self.apps[self.view - N];
+                if let AppKind::Wasi(_) = a.kind {
+                    event(&mut a.ev, &format!("click {} {}", col, row));
+                }
+            }
+            self.last_click = (now, usize::MAX, format!("{} {} {}", name, col, row));
+            return None;
+        }
+        if inside(&self.s[FILES]) {
+            let (col, row) = ((x - self.s[FILES].x) / cw, (y - self.s[FILES].y) / LH);
+            if self.own[FILES] == Own::Client {
+                self.last_click = (now, usize::MAX, String::from("files (a client draws it: not for the kernel)"));
+                return None;
+            }
+            self.focus = Focus::Files;
+            let d = DIR.lock();
+            let Some(i) = self.entry_at(col, row, d.1.len()) else {
+                drop(d);
+                self.last_click = (now, usize::MAX, String::from("files (no entry)"));
+                return None;
+            };
+            let (gen, path) = (d.3, join(&d.0, &d.1[i].0));
+            let open = (self.sel == Some((i, gen)) && self.last_click.1 == i && now - self.last_click.0 < smp::TSC_HZ.load(Relaxed) / 2)
+                .then(|| if d.1[i].1 { Open::Dir(path.clone()) } else { Open::View(path.clone()) });
+            drop(d);
+            self.select(Some(i), gen);
+            self.last_click = (now, i, format!("files {}{}", path, if open.is_some() { " (open)" } else { "" }));
+            return open;
+        }
+        self.last_click = (now, usize::MAX, format!("nothing at {},{}", x, y));
+        None
+    }
+}
+
+/// The file strip's column width in cells (both drawers lay entries out this way).
+const FILE_W: usize = 26;
+
+/// Opened from the file strip, at the next idle prompt (a disk read never runs inside input handling).
+enum Open {
+    Dir(String),
+    View(String),
+}
+
+static PENDING: Mutex<Option<Open>> = Mutex::new(None);
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.ends_with('/') { format!("{}{}", dir, name) } else { format!("{}/{}", dir, name) }
+}
+
+/// Tab-bar position of surface v, and the name of a tab.
+fn bar_of(v: usize) -> usize {
+    if v < N { v - AGENT } else { 3 + v - N }
+}
+
+fn tab_name(g: &Gs, v: usize) -> String {
+    if v < N { String::from(TAB_NAMES[v - AGENT]) } else { g.apps[v - N].name.clone() }
+}
+
+/// Queue one input event line for a WASI app tab (the oldest go when it does not read).
+fn event(ev: &mut String, e: &str) {
+    ev.push_str(e);
+    ev.push('\n');
+    while ev.len() > EV_MAX {
+        let k = ev.find('\n').map_or(ev.len(), |k| k + 1);
+        ev.drain(..k);
+    }
+}
+
+/// The event name of a key: the character itself, or enter, backspace, tab, esc, space, up, down, ctrl-X.
+fn key_name(c: char) -> String {
+    match c {
+        '\n' | '\r' => String::from("enter"),
+        '\u{8}' | '\u{7f}' => String::from("backspace"),
+        '\t' => String::from("tab"),
+        '\u{1b}' => String::from("esc"),
+        ' ' => String::from("space"),
+        crate::kbd::UP => String::from("up"),
+        crate::kbd::DOWN => String::from("down"),
+        c if (c as u32) < 0x20 => format!("ctrl-{}", (c as u8 + 0x60) as char),
+        c => String::from(c),
+    }
+}
+
+/// T76c: one mouse packet (mouse.rs): dx, dy in pixels (y down), buttons (bit 0 left). The cursor moves (drawn at
+/// the next frame); a left press is a click.
+pub fn mouse(dx: i32, dy: i32, btn: u8) {
+    let open = {
+        let mut l = GS.lock();
+        let Some(g) = l.as_mut() else { return };
+        let (w, h) = (g.fb.width as i32, g.fb.height as i32);
+        if dx != 0 || dy != 0 || !g.cur_on {
+            g.cur = ((g.cur.0 as i32 + dx).clamp(0, w - 1) as usize, (g.cur.1 as i32 + dy).clamp(0, h - 1) as usize);
+            g.cur_moved = true;
+        }
+        g.cur_on = true;
+        let press = btn & 1 != 0 && g.btn & 1 == 0;
+        g.btn = btn;
+        if press { g.click(g.cur.0, g.cur.1) } else { None }
+    };
+    if open.is_some() {
+        *PENDING.lock() = open;
+    }
+}
+
+/// F1 to F9: the tab at that place in the bar.
+pub fn fkey(k: usize) {
+    if let Some(g) = GS.lock().as_mut() {
+        if k < 3 + g.apps.len() {
+            let t = if k < 3 { AGENT + k } else { N + k - 3 };
+            g.focus = Focus::View;
+            g.show(t);
+            g.switched(t, if k < 3 { ["F1", "F2", "F3"][k] } else { ["F4", "F5", "F6", "F7", "F8", "F9"][k - 3] });
+        }
+    }
+}
+
+/// Where a key goes (shell::poll_input).
+pub enum Key {
+    /// to the shell, as without the GUI (a console tab has the focus)
+    Shell,
+    /// taken by the focused panel or app tab
+    Done,
+    /// stop the running program (Ctrl-Q on a WASI app tab)
+    Intr,
+}
+
+/// T76c: keys go to the focus only. The file strip: Up/Down move the selection, Enter opens it, Esc gives the focus
+/// back to the tab. A WASI app tab: every key becomes a `key NAME` event, Ctrl-Q stops the program. A viewer tab:
+/// Up/Down/Space scroll, Ctrl-Q closes it. A console tab: the shell.
+pub fn key(c: char) -> Key {
+    if !on() {
+        return Key::Shell;
+    }
+    let mut l = GS.lock();
+    let Some(g) = l.as_mut() else { return Key::Shell };
+    if g.focus == Focus::Files {
+        let d = DIR.lock();
+        let (n, gen) = (d.1.len(), d.3);
+        let cur = g.sel.filter(|s| s.1 == gen).map(|s| s.0);
+        let mut open = None;
+        match c {
+            crate::kbd::UP => g.select(Some(cur.map_or(0, |i| i.saturating_sub(1))).filter(|_| n > 0), gen),
+            crate::kbd::DOWN => g.select(Some(cur.map_or(0, |i| (i + 1).min(n.saturating_sub(1)))).filter(|_| n > 0), gen),
+            '\n' | '\r' => {
+                if let Some(i) = cur.filter(|&i| i < n) {
+                    let p = join(&d.0, &d.1[i].0);
+                    open = Some(if d.1[i].1 { Open::Dir(p) } else { Open::View(p) });
+                }
+            }
+            '\u{1b}' => g.focus = Focus::View,
+            _ => {}
+        }
+        drop(d);
+        drop(l);
+        if open.is_some() {
+            *PENDING.lock() = open;
+        }
+        return Key::Done;
+    }
+    if g.view < N {
+        return Key::Shell;
+    }
+    let k = g.view - N;
+    let wasi = matches!(g.apps[k].kind, AppKind::Wasi(_));
+    match c {
+        '\u{11}' if wasi => Key::Intr,
+        _ if wasi => {
+            event(&mut g.apps[k].ev, &format!("key {}", key_name(c)));
+            Key::Done
+        }
+        '\u{11}' => {
+            g.close(k);
+            Key::Done
+        }
+        _ => {
+            let page = g.apps[k].s.rows.saturating_sub(1).max(1);
+            if let AppKind::Viewer { text, top, .. } = &mut g.apps[k].kind {
+                let max = text.len().saturating_sub(page);
+                *top = match c {
+                    crate::kbd::UP => top.saturating_sub(1),
+                    crate::kbd::DOWN => (*top + 1).min(max),
+                    ' ' => (*top + page).min(max),
+                    _ => *top,
+                };
+            }
+            g.draw_viewer(k);
+            Key::Done
+        }
+    }
+}
+
+/// A WASI program opened /dev/gs/new: a new app tab named `name`, shown and focused. Its id goes to app_write,
+/// app_read and app_close.
+pub fn app_open(name: &str, prog: &str) -> Result<u32, &'static str> {
+    let mut l = GS.lock();
+    let g = l.as_mut().ok_or(E_OFF)?;
+    g.open(name, AppKind::Wasi(String::from(prog))).ok_or(E_TABS)
+}
+
+/// The program closed the file or ended: the tab goes, its surface is freed.
+pub fn app_close(id: u32) {
+    if let Some(g) = GS.lock().as_mut() {
+        if let Some(k) = g.app(id) {
+            g.close(k);
+        }
+    }
+}
+
+/// The input events waiting for app `id` (taken), Err when its tab is gone (closed, or the GUI went off).
+pub fn app_read(id: u32, max: usize) -> Result<String, ()> {
+    let mut l = GS.lock();
+    let g = l.as_mut().ok_or(())?;
+    let k = g.app(id).ok_or(())?;
+    let ev = &mut g.apps[k].ev;
+    // whole lines only
+    let cut = ev.as_bytes()[..ev.len().min(max)].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    Ok(ev.drain(..cut).collect())
+}
+
+/// T76c: kernel log lines shown elsewhere: a one-line note in console tab t (the GUI only, not the serial line).
+pub fn note(t: usize, text: &str) {
+    if let Some(g) = GS.lock().as_mut() {
+        let s = &mut g.s[t];
+        if s.cx > 0 {
+            s.newline();
+        }
+        s.line(text, GRAY);
+    }
+}
+
+/// At the idle prompt: what a click or Enter on the file strip asked to open. A directory moves the strip, a file
+/// opens in a viewer tab (text, up to 256 KiB).
+fn open_pending() {
+    let Some(o) = PENDING.lock().take() else { return };
+    match o {
+        Open::Dir(p) => list_dir(&p, true),
+        Open::View(p) => {
+            let text: Vec<String> = match crate::fs::read(&p, 0, 256 << 10) {
+                Ok((b, _)) if b.iter().take(4096).any(|&c| c == 0) => vec![String::from("(a binary file: not shown)")],
+                Ok((b, _)) => String::from_utf8_lossy(&b).lines().map(|l| l.replace('\t', "    ")).collect(),
+                Err(e) => vec![format!("{}: {}", p, e)],
+            };
+            let name = String::from(p.rsplit('/').next().unwrap_or(&p));
+            let mut l = GS.lock();
+            let Some(g) = l.as_mut() else { return };
+            match g.open(&name, AppKind::Viewer { path: p, text, top: 0 }) {
+                Some(id) => {
+                    let k = g.app(id).unwrap_or(0);
+                    g.draw_viewer(k);
+                }
+                None => g.why = String::from(E_TABS),
+            }
         }
     }
 }
@@ -940,6 +1467,8 @@ const E_CMD: &str = "invalid argument: unknown /dev/gs command (text bold rect b
 const E_ARGS: &str = "invalid argument: wrong number of /dev/gs arguments (cat the panel file for the format)";
 const E_NUM: &str = "invalid argument: a /dev/gs number is out of range (0 to 65535, slots 0 to 31)";
 const E_COLOR: &str = "invalid argument: a /dev/gs color is 6 hex digits RRGGBB";
+const E_TABS: &str = "no space left on device: at most 6 app tabs are open at once";
+const E_NEW: &str = "invalid argument: /dev/gs/new is opened by a program (its tab lives while the file is open)";
 
 enum Cmd {
     Clear(Option<usize>),
@@ -1024,12 +1553,25 @@ pub fn panel(name: &str) -> Option<usize> {
 
 /// A write to /dev/gs/<name> (the shell's !write, the agent's write_file, a WASI program's fd_write by lines).
 pub fn write(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    if name == "new" {
+        return Err(E_NEW);
+    }
     write_to(panel(name).ok_or("not found")?, data)
+}
+
+/// T76c: a write to an app tab's /dev/gs/new file: the same command stream, on the tab (`release` does nothing).
+pub fn app_write(id: u32, data: &[u8]) -> Result<(), &'static str> {
+    stream(None, id, data)
 }
 
 /// The whole write is parsed first: a refused line (logged with its number in /proc/gs) changes nothing. The first
 /// accepted write takes the panel from the kernel until a `release`.
 pub fn write_to(p: usize, data: &[u8]) -> Result<(), &'static str> {
+    stream(Some(p), 0, data)
+}
+
+/// The command stream onto side panel p, or (None) onto app tab `id`.
+fn stream(p: Option<usize>, id: u32, data: &[u8]) -> Result<(), &'static str> {
     if !on() {
         return Err(E_OFF);
     }
@@ -1056,22 +1598,29 @@ pub fn write_to(p: usize, data: &[u8]) -> Result<(), &'static str> {
         Ok(v) => v,
         Err((n, e)) => {
             g.refused += 1;
-            g.why = format!("/dev/gs/{} line {}: {}", PANELS[p], n, e);
+            g.why = format!("/dev/gs/{} line {}: {}", p.map_or("new", |p| PANELS[p]), n, e);
             return Err(e);
         }
     };
-    if !RUNNER.load(Relaxed) {
-        g.own[p] = Own::Client;
-    }
+    let i = match p {
+        Some(p) => {
+            if !RUNNER.load(Relaxed) {
+                g.own[p] = Own::Client;
+            }
+            p
+        }
+        None => N + g.app(id).ok_or("no such device: the app tab is closed")?,
+    };
     g.cmds += cmds.len() as u64;
     for c in cmds {
-        let s = &mut g.s[p];
+        let s = g.sf(i);
         match c {
             Cmd::Clear(None) => s.clear(),
             Cmd::Clear(Some(r)) => s.clear_row(0, r),
             Cmd::Text(col, row, c, bold, txt) => s.text(col, row, &txt, c, bold),
             Cmd::Prim(i, pr) => s.prim(i, pr),
-            Cmd::Release => g.native(p),
+            Cmd::Release if i < N => g.native(i),
+            Cmd::Release => {}
         }
     }
     let us = smp::tsc_to_us(smp::rdtsc() - t);
@@ -1081,6 +1630,9 @@ pub fn write_to(p: usize, data: &[u8]) -> Result<(), &'static str> {
 
 /// Reading /dev/gs/<name>: the panel's size, owner and the command format.
 pub fn info(name: &str) -> Option<Vec<u8>> {
+    if name == "new" {
+        return Some(new_info());
+    }
     let p = panel(name)?;
     let l = GS.lock();
     let mut o = format!("panel: {}\n", name);
@@ -1097,6 +1649,26 @@ pub fn info(name: &str) -> Option<Vec<u8>> {
         spark SLOT X Y W H RRGGBB TOP V,V,... (TOP 0: the largest value)\nline SLOT X0 Y0 X1 Y1 RRGGBB\ndel SLOT\n\
         clear [ROW]\nrelease\n");
     Some(o.into_bytes())
+}
+
+/// T76c: reading /dev/gs/new: how a program gets an app tab, its size and the event format.
+fn new_info() -> Vec<u8> {
+    let l = GS.lock();
+    let mut o = String::from("panel: new (an app tab for the program that opens this file read-write)\n");
+    match l.as_ref() {
+        None => o.push_str("size: none (the GUI is off)\n"),
+        Some(g) => {
+            let (s, cw) = (&g.s[AGENT], console::cell_w());
+            let _ = writeln!(o, "size: {} x {} cells, {} x {} pixels (cell {} x {})", s.cols, s.rows, s.cols * cw, s.rows * LH, cw, LH);
+            let _ = writeln!(o, "open: {} of {} app tabs", g.apps.len(), MAX_APPS);
+        }
+    }
+    o.push_str("open it read-write: a new center tab named after the program, shown and focused; closing the file or the\n\
+        program's end removes the tab. Write: the panel command stream (cat /dev/gs/left; `release` does nothing).\n\
+        Read: input events, one per line, `key NAME` (the character, or enter backspace tab esc space up down ctrl-X)\n\
+        and `click COL ROW` (left button, cells in the tab); a read waits up to one second, 0 bytes means none came.\n\
+        Ctrl-Q on the tab stops the program. Open tabs: /proc/gs/apps\n");
+    o.into_bytes()
 }
 
 /// /sys/module/ringzero/parameters/gui
@@ -1121,7 +1693,7 @@ pub fn fb0() -> Vec<u8> {
         if on() { "GraphicServer (gui on, raw writes refused)" } else { "console" }).into_bytes()
 }
 
-/// /proc/gs
+/// /proc/gs/status
 pub fn proc(o: &mut String) {
     let l = GS.lock();
     let Some(g) = l.as_ref() else {
@@ -1132,7 +1704,8 @@ pub fn proc(o: &mut String) {
     let cpu = smp::tsc_to_us(g.cpu);
     let _ = writeln!(o, "gui: on\nframebuffer: {}x{} {} bpp, pitch {}", g.fb.width, g.fb.height, g.fb.bpp, g.fb.pitch);
     let _ = writeln!(o, "layout: {}", if g.wide { "wide (system, console, events, network, files)" } else { "narrow (console, files)" });
-    let _ = writeln!(o, "view: {}\nroute: {}", TAB_NAMES[g.view - AGENT], TAB_NAMES[ROUTE.load(Relaxed) - AGENT]);
+    let _ = writeln!(o, "view: {}\nroute: {}\nfocus: {}", tab_name(g, g.view), TAB_NAMES[ROUTE.load(Relaxed) - AGENT],
+        if g.focus == Focus::Files { String::from("files") } else { format!("tab {}", tab_name(g, g.view)) });
     let _ = writeln!(o, "frames: {} ({} full redraws)\ndamaged pixels: {}", g.frames, g.full_frames, g.pixels);
     let _ = writeln!(o, "frame time: last {} us, max {} us", g.last_us, g.max_us);
     let _ = writeln!(o, "server cpu: {} us of {} ms with the GUI on ({}.{:02} %)", cpu, wall / 1000,
@@ -1146,7 +1719,32 @@ pub fn proc(o: &mut String) {
     if !g.why.is_empty() {
         let _ = writeln!(o, "last refused: {}", g.why);
     }
-    let _ = writeln!(o, "files: {}", DIR.lock().0);
+    let d = DIR.lock();
+    let _ = writeln!(o, "files: {}", d.0);
+    // T76c
+    let sel = g.sel.filter(|s| s.1 == d.3).and_then(|s| d.1.get(s.0)).map_or(String::from("none"), |e| e.0.clone());
+    let _ = writeln!(o, "files selection: {}", sel);
+    let (mon, pk, rs) = crate::mouse::stats();
+    let _ = writeln!(o, "mouse: {}, {} packets, {} out of sync", if mon { "PS/2 aux on" } else { "none" }, pk, rs);
+    let _ = writeln!(o, "cursor: {},{} {}, {} moves drawn, cost last {} us, max {} us", g.cur.0, g.cur.1,
+        if g.cur_on { "shown" } else { "hidden (no packet yet)" }, g.cur_moves, g.cur_us.0, g.cur_us.1);
+    let _ = writeln!(o, "clicks: {}, last: {}", g.clicks, g.last_click.2);
+    let _ = writeln!(o, "tab switches: {}, last: {}", g.switches, g.last_switch);
+    let _ = writeln!(o, "apps: {} open, {} opened since the GUI went on (/proc/gs/apps)", g.apps.len(), g.app_ids);
+}
+
+/// T76c: /proc/gs/apps, the app tabs: id, key, name, size, what draws it.
+pub fn proc_apps(o: &mut String) {
+    let l = GS.lock();
+    let _ = writeln!(o, "{:<4}{:<5}{:<18}{:<10}WHAT", "ID", "KEY", "NAME", "SIZE");
+    let Some(g) = l.as_ref() else { return };
+    for (k, a) in g.apps.iter().enumerate() {
+        let what = match &a.kind {
+            AppKind::Wasi(p) => format!("wasi {}", p),
+            AppKind::Viewer { path, .. } => format!("viewer {}", path),
+        };
+        let _ = writeln!(o, "{:<4}{:<5}{:<18}{:<10}{}", a.id, format!("F{}", 4 + k), a.name, format!("{}x{}", a.s.cols, a.s.rows), what);
+    }
 }
 
 /// Kernel command line `gui.bench`: 100 full redraws and 100 one-token updates (6 cells in the agent tab),
@@ -1164,14 +1762,14 @@ pub fn bench() {
                 }
             } else {
                 let v = g.view;
-                "token ".chars().for_each(|ch| g.s[v].put(ch, FG, false));
+                "token ".chars().for_each(|ch| g.sf(v).put(ch, FG, false));
             }
             r[k][i] = smp::tsc_to_us(g.frame());
         }
     }
     if let Some(g) = GS.lock().as_mut() {
         let v = g.view;
-        g.s[v].clear(); // the bench's tokens are not output
+        g.sf(v).clear(); // the bench's tokens are not output
     }
     for (k, what) in ["full redraw", "one-token update"].iter().enumerate() {
         r[k].sort_unstable();
@@ -1203,5 +1801,14 @@ pub fn selftest() -> bool {
     let bad = ["blit 0 0", "rect 32 0 0 1 1 000000", "rect 0 0 0 1 1 00000", "rect 0 0 0 1 65536 000000", "bar 0 0 0 1 1 1",
         "line 0 0 0 1 1 000000 9", "spark 0 0 0 1 1 000000 0 1,x", "text -1 0 000000 a", "del", "clear x"]
         .iter().all(|l| parse(l).is_err());
+    // T76c: mouse packet decoding, key event names, the event queue keeps whole newest lines, the outline damages
+    let mut ev = String::new();
+    (0..1000).for_each(|i| event(&mut ev, &format!("click {} 0", i)));
+    let evq = ev.len() <= EV_MAX && ev.ends_with("click 999 0\n") && ev.starts_with("click ");
+    let mut h = Surface::new(0, 0, 30, 4);
+    h.highlight(Some((1, 2, 25)));
+    let hl = h.dmg == Some((1, 2, 26, 3));
+    let keys = key_name('\n') == "enter" && key_name('\u{11}') == "ctrl-q" && key_name('a') == "a" && key_name(crate::kbd::UP) == "up";
     wrap && scroll && clip && clean && param_write(b"maybe").is_err() && erase && ok && bad && write("nope", b"").is_err()
+        && write("new", b"text 0 0 FFFFFF x").is_err() && crate::mouse::selftest() && evq && hl && keys
 }

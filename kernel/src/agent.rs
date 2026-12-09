@@ -946,6 +946,7 @@ pub fn ask(q: &str) {
         let res = unsafe { &mut *core::ptr::addr_of_mut!(RES) };
         res.clear();
         let mut no = SBuf::<32>::new(); // the tool a human "no" stopped (its own y/N or the ask-again question)
+        let mut log_lines = false; // T76c: the result is read_log's kernel log lines
         match parse(cap) {
             None if !judged && !declined && !destructive && !steps.is_empty() && judge_on() => {
                 judged = true;
@@ -992,6 +993,7 @@ pub fn ask(q: &str) {
                 println!("{}[tool] malformed call: {}{}", crate::console::sgr(crate::console::TOOL), e, crate::console::sgr(crate::console::RESET));
             }
             Some(Ok(c)) => {
+                log_lines = c.name == "read_log";
                 let mut call = alloc::string::String::new();
                 let _ = write!(call, "{}(", c.name);
                 for (i, (k, v)) in c.args[..c.n].iter().enumerate() {
@@ -1084,7 +1086,14 @@ pub fn ask(q: &str) {
                 crate::log::record(b'A', l.as_str());
             }
         }
+        // T76c: read_log's result is kernel log lines: in the GUI they go to the log tab, as every kernel log line
+        // does (the serial console is unchanged), and the agent tab gets a note
+        let back = (log_lines && crate::gs::on()).then(|| crate::gs::route(crate::gs::LOG));
         println!("{}[tool] -> {}{}", crate::console::sgr(crate::console::TOOL), res.as_str(), crate::console::sgr(crate::console::RESET));
+        if let Some(r) = back {
+            crate::gs::route(r);
+            crate::gs::note(r, "[tool] -> read_log: the kernel log lines are in the log tab (F3)");
+        }
         t.clear();
         data.clear();
         if no.n > 0 {

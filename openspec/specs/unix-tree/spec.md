@@ -88,14 +88,38 @@ Source: kernel/src/devfs.rs; kernel/src/wasm.rs fd_write; kernel/src/gs.rs parse
 
 #### Scenario: A client draws
 - **WHEN** the GUI is on and the user types `!run gspanel events`
-- **THEN** the events panel shows the program's text and `!cat /proc/gs` has `panel events: client`
+- **THEN** the events panel shows the program's text and `!cat /proc/gs/status` has `panel events: client`
 
 #### Scenario: Malformed command
 - **WHEN** the user types `!write /dev/gs/net rect 40 0 0 1 1 FF0000`
 - **THEN** the write fails with `invalid argument: a /dev/gs number is out of range (0 to 65535, slots 0 to 31)` and the panel is unchanged
 
+### Requirement: App tabs
+/dev/gs/new SHALL give a program that opens it read-write a new center tab named after the program, shown and focused, at most six at once. Writes SHALL draw on the tab, reads SHALL return its input events. Closing the file or the program's end SHALL remove the tab. /proc/gs/apps SHALL list the open app tabs.
+Source: kernel/src/wasm.rs path_open, fd_read, AppTab; kernel/src/gs.rs app_open, app_read, app_close, proc_apps; tools/wasm/gsclock
+
+#### Scenario: A clock in a tab
+- **WHEN** the GUI is on and the user types `!run gsclock`, presses `a` and then `q`
+- **THEN** a tab `gsclock` shows the clock while it runs, the program prints `last key a` and its line `wasi gsclock` from /proc/gs/apps, and after it ends `!cat /proc/gs/apps` lists no tab
+
+#### Scenario: Events
+- **WHEN** a program reads its /dev/gs/new file while the user presses `a` and clicks in the tab
+- **THEN** it reads `key a` and `click COL ROW` lines; with no input a read returns 0 bytes after one second
+
+#### Scenario: Ctrl-Q
+- **WHEN** a program's app tab is shown and the user presses Ctrl-Q
+- **THEN** the program is stopped and its tab removed
+
+### Requirement: Mouse device
+/dev/input/mice SHALL give the PS/2 mouse's 3-byte packets (Linux mousedev format) to programs once the GUI switched the mouse on; a read SHALL wait for one packet.
+Source: kernel/src/mouse.rs; kernel/src/devfs.rs; kernel/src/wasm.rs fd_read
+
+#### Scenario: Reading packets
+- **WHEN** the GUI is on and the user types `!run od -An -tx1 -N6 /dev/input/mice` and moves the mouse
+- **THEN** od prints two packets, each starting with a byte that has bit 3 set
+
 ### Requirement: Devices are not read by cat
-The shell's `!cat` and the agent's cat SHALL refuse a device file other than /dev/null, /dev/fb0 and /dev/gs/<panel> with `is a device: read it with a program, e.g. head -c 16 /dev/urandom`, and SHALL print nothing for /dev/null.
+The shell's `!cat` and the agent's cat SHALL refuse a device file other than /dev/null, /dev/fb0, /dev/gs/<panel> and /dev/gs/new with `is a device: read it with a program, e.g. head -c 16 /dev/urandom`, and SHALL print nothing for /dev/null.
 Source: kernel/src/fs.rs DEVICE, virt_read, read; kernel/src/agent.rs fs_tool; kernel/src/shell.rs fs_cmd
 
 #### Scenario: Endless device

@@ -68,7 +68,7 @@ Source: kernel/src/gs.rs; kernel/src/console.rs fb_char, glyph; kernel/src/shell
 
 #### Scenario: Turning it on
 - **WHEN** the user types `!write /sys/module/ringzero/parameters/gui Y`
-- **THEN** the screen shows the panels, the command's output is in the shell tab and `!cat /proc/gs` starts with `gui: on`
+- **THEN** the screen shows the panels, the command's output is in the shell tab and `!cat /proc/gs/status` starts with `gui: on`
 
 #### Scenario: Tabs
 - **WHEN** the GUI is on and the user asks the agent a question, then types `!ls`
@@ -83,11 +83,11 @@ Source: kernel/src/gs.rs; kernel/src/console.rs fb_char, glyph; kernel/src/shell
 - **THEN** the write fails with `invalid argument: gui takes Y or N`
 
 ### Requirement: GraphicServer frames
-The GraphicServer SHALL redraw only damaged cells and primitives, at most 60 frames per second, on the boot CPU, and /proc/gs SHALL report frames, damaged pixels, last and max frame time and the server's CPU time. At 1024x768 and up the panels are system, console, events, network and files; below, console and files.
+The GraphicServer SHALL redraw only damaged cells and primitives, at most 60 frames per second, on the boot CPU, and /proc/gs/status SHALL report frames, damaged pixels, last and max frame time and the server's CPU time. At 1024x768 and up the panels are system, console, events, network and files; below, console and files.
 Source: kernel/src/gs.rs tick, flush, layout, proc
 
 #### Scenario: Stats
-- **WHEN** the GUI is on and the user types `!cat /proc/gs`
+- **WHEN** the GUI is on and the user types `!cat /proc/gs/status`
 - **THEN** the output has `frames:`, `damaged pixels:`, `frame time:` and `server cpu:` lines
 
 ### Requirement: GraphicServer side panels
@@ -96,12 +96,44 @@ Source: kernel/src/gs.rs gauges, worked_in; kernel/src/event.rs recent; kernel/s
 
 #### Scenario: The file strip follows
 - **WHEN** the GUI is on and the user types `!ls /notes`
-- **THEN** the files panel shows /notes with its entries and `!cat /proc/gs` has `files: /notes`
+- **THEN** the files panel shows /notes with its entries and `!cat /proc/gs/status` has `files: /notes`
 
 ### Requirement: GraphicServer panel programs
-System and network SHALL be drawn by native kernel code. Events and files SHALL be drawn by the WASI program /bin/gspanel, which the kernel runs once a second at the idle prompt, and by native code when the program is missing or fails three runs in a row. /proc/gs SHALL report each panel's owner and its update times.
+System and network SHALL be drawn by native kernel code. Events and files SHALL be drawn by the WASI program /bin/gspanel, which the kernel runs once a second at the idle prompt, and by native code when the program is missing or fails three runs in a row. /proc/gs/status SHALL report each panel's owner and its update times.
 Source: kernel/src/gs.rs idle, proc; kernel/src/wasm.rs panel_run; kernel/src/shell.rs readline; tools/wasm/gspanel
 
 #### Scenario: No program on the disk
 - **WHEN** the GUI is on and the disk has no /bin/gspanel.wasm
 - **THEN** `!log` has `no /bin/gspanel.wasm` and the events and files panels are drawn by the kernel
+
+### Requirement: Mouse, focus and clicks
+With the GUI on, the PS/2 mouse SHALL move a cursor drawn over the frame (a move redraws no surface). A left click on a tab SHALL show it; a click on a file entry SHALL select it, and a second click on it within half a second, or Enter while the file strip has the focus, SHALL open it: a directory moves the strip, a file opens in a viewer tab.
+Source: kernel/src/mouse.rs; kernel/src/kbd.rs getc; kernel/src/gs.rs mouse, click, frame, open_pending
+
+#### Scenario: Click a tab
+- **WHEN** the GUI is on and the user clicks the `log` tab
+- **THEN** the log tab shows and `!cat /proc/gs/status` has `clicks: 1, last: tab log`
+
+#### Scenario: Open a directory from the file strip
+- **WHEN** the file strip shows / and the user double-clicks `notes/`
+- **THEN** the strip lists /notes and `!cat /proc/gs/status` has `files: /notes`
+
+#### Scenario: View a file
+- **WHEN** the file strip shows /notes and the user double-clicks `readme.md`
+- **THEN** a viewer tab `readme.md` shows the file and `!cat /proc/gs/apps` lists it as `viewer /notes/readme.md`; Ctrl-Q on it closes it
+
+### Requirement: Keys go to the focus
+With the GUI on, keys SHALL go to the focused tab or panel only: the file strip takes Up, Down, Enter and Esc; a viewer tab Up, Down, Space and Ctrl-Q (close); a console tab passes them to the shell. F1 to F9 SHALL show the tab at that place in the bar.
+Source: kernel/src/gs.rs key, fkey; kernel/src/shell.rs poll_input; kernel/src/kbd.rs getc
+
+#### Scenario: Enter on the file strip
+- **WHEN** the user clicks `notes/` in the file strip and presses Enter
+- **THEN** the strip lists /notes and the Enter does not reach the shell
+
+### Requirement: Kernel log lines in the log tab
+With the GUI on, the kernel log lines the agent reads with read_log SHALL show in the log tab, and the agent tab SHALL get a one-line note instead; the serial console SHALL be unchanged.
+Source: kernel/src/agent.rs; kernel/src/gs.rs note, route
+
+#### Scenario: read_log
+- **WHEN** the GUI is on and the user asks the agent for the last 5 lines of the kernel log
+- **THEN** the agent tab shows `[tool] -> read_log: the kernel log lines are in the log tab (F3)` and the lines are in the log tab

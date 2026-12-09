@@ -159,6 +159,38 @@ enum Fd {
     Power,          // T55: /sys/power/state opened for writing
     Sock(alloc::boxed::Box<dyn crate::http::Conn>), // E8: /dev/tcp/HOST/PORT, /dev/tls/HOST/PORT (bash's convention)
     Gs(usize, Vec<u8>), // T76b: /dev/gs/<panel> opened for writing: the panel, a command line not ended yet
+    App(AppTab, Vec<u8>), // T76c: /dev/gs/new opened read-write: an app tab (closed with the fd), a line not ended yet
+}
+
+/// T76c: an app tab of the GraphicServer; dropping the fd (close, renumber, the end of the run) removes the tab.
+struct AppTab(u32);
+
+impl Drop for AppTab {
+    fn drop(&mut self) {
+        crate::gs::app_close(self.0);
+    }
+}
+
+/// T76c: wait for input from `f` (mouse packets, an app tab's events), at most `ms` (None: until some comes); Ctrl-C
+/// stops the run. Like a console read, the wait does not count against the run's time budget.
+fn wait_for<T>(ms: Option<u64>, mut f: impl FnMut() -> Option<T>) -> Result<Option<T>, Error> {
+    let t0 = smp::rdtsc();
+    let end = ms.map(|ms| t0 + smp::us_to_tsc(ms * 1000));
+    let r = loop {
+        if let Some(v) = f() {
+            break Ok(Some(v));
+        }
+        if shell::poll_intr() {
+            unsafe { WHY = Why::Intr };
+            break Err(Error::new("interrupted while waiting for input"));
+        }
+        if end.is_some_and(|e| smp::rdtsc() >= e) {
+            break Ok(None);
+        }
+        smp::idle_wait();
+    };
+    unsafe { DEADLINE += smp::rdtsc() - t0 };
+    r
 }
 
 struct Host {
@@ -527,12 +559,17 @@ fn fd_write(c: &mut C, fd: i32, iov: u32, n: u32, nw: u32, off: Option<u64>) -> 
             c.write_all(&data).map_err(|_| IO)?;
             None
         }
-        Fd::Gs(p, buf) => {
+        Fd::Gs(_, buf) | Fd::App(_, buf) => {
             // whole lines go to the server (a program may write a line in pieces); the rest waits for a '\n' or close
             buf.extend_from_slice(&data);
             if let Some(k) = buf.iter().rposition(|&b| b == b'\n') {
                 let lines: Vec<u8> = buf.drain(..=k).collect();
-                crate::gs::write_to(*p, &lines).map_err(errno)?;
+                match h.fd(fd)? {
+                    Fd::Gs(p, _) => crate::gs::write_to(*p, &lines),
+                    Fd::App(t, _) => crate::gs::app_write(t.0, &lines),
+                    _ => Ok(()),
+                }
+                .map_err(errno)?;
             } else if buf.len() > 16 << 10 {
                 buf.clear();
                 return Err(INVAL);
@@ -590,6 +627,22 @@ fn fd_read(c: &mut C, fd: i32, iov: u32, n: u32, nr: u32, off: Option<u64>) -> R
             }
             Ok(k)
         })(),
+        Ok(Fd::Dev(b'm', _)) if want < 3 => Err(INVAL),
+        Ok(Fd::Dev(b'm', _)) => {
+            // T76c: /dev/input/mice, whole 3-byte packets; waits for the first one
+            let v = wait_for(None, || Some(crate::mouse::read(want)).filter(|v| !v.is_empty()))?.unwrap_or_default();
+            scatter(m, iov, n, &v).map(|_| v.len())
+        }
+        Ok(Fd::App(t, _)) => {
+            // T76c: the tab's input events, whole lines; waits up to a second (0 bytes: none came, or the tab is gone)
+            let id = t.0;
+            let ev = wait_for(Some(1000), || match crate::gs::app_read(id, want) {
+                Ok(s) if s.is_empty() => None,
+                r => Some(r.unwrap_or_default()),
+            })?
+            .unwrap_or_default();
+            scatter(m, iov, n, ev.as_bytes()).map(|_| ev.len())
+        }
         Ok(Fd::Dev(k, pos)) => {
             let (k, at) = (*k, off.unwrap_or(*pos));
             dev_read(h, k, at, want).and_then(|b| {
@@ -675,7 +728,7 @@ fn fd_fdstat_get(c: &mut C, fd: i32, p: u32) -> R {
         Fd::File(f) => (4, f.append as u8, RIGHTS),
         Fd::Dev(k, _) => (if *k == b'v' { 1 } else { 2 }, 0, RIGHTS),
         Fd::Power => (4, 0, RIGHTS),
-        Fd::Gs(..) => (2, 0, RIGHTS & !(SEEK | TELL)),
+        Fd::Gs(..) | Fd::App(..) => (2, 0, RIGHTS & !(SEEK | TELL)),
         Fd::Sock(_) => (6, 0, RIGHTS & !(SEEK | TELL)), // socket stream
     };
     let mut b = [0u8; 24];
@@ -692,7 +745,7 @@ fn fd_filestat_get(c: &mut C, fd: i32, p: u32) -> R {
         Fd::Null | Fd::Con | Fd::Tty(_) => filestat(m, p, 2, 0, 0),
         Fd::Dev(k, _) => filestat(m, p, if *k == b'v' { 1 } else { 2 }, if *k == b'v' { crate::blk::size().unwrap_or(0) } else { 0 }, 0),
         Fd::Power => filestat(m, p, 4, 5, 0),
-        Fd::Gs(..) => filestat(m, p, 2, 0, 0),
+        Fd::Gs(..) | Fd::App(..) => filestat(m, p, 2, 0, 0),
         Fd::Sock(_) => filestat(m, p, 6, 0, 0),
         Fd::Dir(path, _) | Fd::File(OpenFile { path, .. }) => {
             let path = path.clone();
@@ -782,8 +835,15 @@ fn path_open(c: &mut C, dirfd: i32, pp: u32, pl: u32, oflags: i32, rights: u64, 
     let write = rights & FD_WRITE != 0 || trunc || append;
     let rel = fs::check(&path).map_err(|_| INVAL)?;
     let dev = match fs::mount_of(rel) {
-        (fs::Mount::Dev, r) if !r.is_empty() && !(r == "gs" || (!write && (r == "fb0" || r.starts_with("gs/")))) => Some(match r {
+        (fs::Mount::Dev, r) if !r.is_empty() && !(r == "gs" || r == "input" || (!write && (r == "fb0" || (r.starts_with("gs/"))))) => Some(match r {
             "fb0" => return Err(ROFS), // T76a: info as text (read like a file), no raw pixels
+            // T76c: an app tab for this program, named after it
+            "gs/new" => {
+                let name = String::from(h.prog.rsplit('/').next().unwrap_or(&h.prog).trim_end_matches(".wasm"));
+                Fd::App(AppTab(crate::gs::app_open(&name, &h.prog).map_err(errno)?), Vec::new())
+            }
+            "input/mice" if write => return Err(ROFS),
+            "input/mice" => Fd::Dev(b'm', 0), // T76c: PS/2 mouse packets
             _ if r.starts_with("gs/") => Fd::Gs(crate::gs::panel(&r[3..]).ok_or(NOENT)?, Vec::new()), // T76b
             // M8: the terminal, raw (editors open it: kibi); only a shell run has one. T55: /dev/console is the same
             "tty" | "console" if h.tty => Fd::Tty(true),
@@ -992,6 +1052,7 @@ fn link(l: &mut Linker<Host>, module: &Module) -> Result<(), Error> {
     l.func_wrap(W, "fd_close", |mut c: C, fd: i32| {
         ret(c.data_mut().fd(fd).map(|_| ()).and_then(|_| match c.data_mut().fds[fd as usize].take() {
             Some(Fd::Gs(p, rest)) if !rest.is_empty() => crate::gs::write_to(p, &rest).map_err(errno), // T76b: the last line
+            Some(Fd::App(t, rest)) if !rest.is_empty() => crate::gs::app_write(t.0, &rest).map_err(errno), // T76c, then the tab goes
             _ => Ok(()),
         }))
     })?;

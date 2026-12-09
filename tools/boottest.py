@@ -2,7 +2,10 @@
 """boottest.py ISO bios|uefi OUTDIR [SMP] [CMD ...] : boot ISO in QEMU/KVM headless (guest RAM MEM=6G, the
 default since the embedder), log serial with host timestamps, type each CMD at the ringzero prompt (one per prompt), stop at the prompt after the
 last CMD ("CMD ^C3" sends Ctrl-C 3 s after CMD, "WAIT N" sends nothing for N s; CONFIRM=n answers y/N questions no) (or at PANIC/EXCEPTION/M0 FAIL, or 900 s), save a screenshot as PNG. DISK=build/disk.img attaches a
-virtio-blk data disk like the make run targets. NET=1 adds a virtio-net NIC (QEMU user networking, as make run)."""
+virtio-blk data disk like the make run targets. NET=1 adds a virtio-net NIC (QEMU user networking, as make run).
+T76c: these items run right after the item before them, without waiting for a prompt (for a program that is running):
+"MON CMD" a QEMU monitor command (sendkey f4, mouse_move 5 5, ...), "SLEEP N", "SHOT NAME" a screenshot NAME.png,
+"MOVE X Y" the PS/2 mouse to screen pixel X,Y (the first one homes it at 0,0), "CLICK", "DCLICK" (left button)."""
 import os, re, shutil, socket, subprocess, sys, time
 from screenshot import mon, ppm_to_png
 
@@ -26,6 +29,47 @@ if mode == "uefi":
     shutil.copy("/usr/share/edk2/ovmf/OVMF_VARS.fd", f"{out}/vars.fd")
     cmd += ["-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE.fd",
             "-drive", f"if=pflash,format=raw,file={out}/vars.fd"]
+
+def pump(secs):
+    """wait, reading the serial line meanwhile: QEMU stalls the guest's UART while nobody reads it"""
+    global buf, last_rx
+    end = time.time() + secs
+    while True:
+        try:
+            d = ser.recv(65536)
+            if d: buf = re.sub(rb"\x1b\[[0-9;]*m", b"", buf + d); last_rx = time.time()
+        except socket.timeout: pass
+        if time.time() >= end: return
+
+def monq(cmds, gap=0.05):
+    """several monitor commands on one connection, gap seconds apart (mon() waits 0.5 s per command)"""
+    s = socket.socket(socket.AF_UNIX); s.connect(mon_path); s.settimeout(0.5)
+    try: s.recv(4096)
+    except OSError: pass
+    for c in cmds: s.sendall((c + "\n").encode()); pump(gap)
+    s.close()
+
+def steps(d):
+    return [d // abs(d) * min(100, abs(d) - 100 * k) for k in range((abs(d) + 99) // 100)] if d else []
+
+pos = None
+def imm(c):
+    global pos
+    if c.startswith("MON "): monq([c[4:]])
+    elif c.startswith("SLEEP "): pump(float(c[6:]))
+    elif c.startswith("SHOT "):
+        mon(mon_path, f"screendump {out}/{c[5:]}.ppm"); pump(1); ppm_to_png(f"{out}/{c[5:]}.ppm", f"{out}/{c[5:]}.png")
+    elif c.startswith("MOVE "):
+        x, y = map(int, c[5:].split())
+        if pos is None: monq(["mouse_move -100 -100"] * 40 + ["mouse_move 0 0"] * 3, gap=0.1); pos = (0, 0)
+        dx, dy = steps(x - pos[0]), steps(y - pos[1])
+        monq([f"mouse_move {a} {b}" for a, b in zip(dx + [0] * len(dy), dy + [0] * len(dx))][:max(len(dx), len(dy))], gap=0.1); pos = (x, y)
+        # QEMU keeps what did not fit its PS/2 queue until the next mouse event: empty moves flush it
+        monq(["mouse_move 0 0"] * 3, gap=0.3)
+    elif c == "CLICK": monq(["mouse_button 1", "mouse_button 0"])
+    elif c == "DCLICK": monq(["mouse_button 1", "mouse_button 0", "mouse_button 1", "mouse_button 0"])
+    tlog.write(f"[{time.time() - t0:7.2f}s] (host) {c}\n"); tlog.flush()
+IMM = ("MON ", "SLEEP ", "SHOT ", "MOVE ", "CLICK", "DCLICK")
 
 t0 = time.time()
 p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -58,6 +102,9 @@ while time.time() - t0 < 900 and p.poll() is None:
         wait_until, prompts = 0, n_prompts - 1  # idle at a prompt again: handle it as a new one
     if n_prompts > prompts and not wait_until:
         prompts = n_prompts
+        n_imm = sent
+        while sent < len(cmds) and cmds[sent].startswith(IMM): imm(cmds[sent]); sent += 1
+        if sent == len(cmds) and sent > n_imm: break
         if sent < len(cmds) and cmds[sent].startswith("WAIT "):
             # T21 "WAIT N": send nothing for N s, then go on at the next idle prompt (kernel event turns run meanwhile)
             wait_until = time.time() + float(cmds[sent][5:]); sent += 1
@@ -67,6 +114,7 @@ while time.time() - t0 < 900 and p.poll() is None:
             if k: time.sleep(float(k)); ser.sendall(b"\x03")
         else:
             break
+        while sent < len(cmds) and cmds[sent].startswith(IMM): imm(cmds[sent]); sent += 1
 if buf:
     stamps.append((time.time() - t0, buf.decode(errors="replace"))); tlog.write(f"[{stamps[-1][0]:7.2f}s] {stamps[-1][1]}\n")
 tlog.close()

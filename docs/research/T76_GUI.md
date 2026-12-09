@@ -1,6 +1,6 @@
 # T76: GraphicServer and a panel desktop (spike)
 
-Status: spec, 2026-12-09. Split into T76a, T76b, T76c.
+Status: spec, 2026-12-09. Split into T76a, T76b, T76c; all three done (results below).
 
 ## Goal
 
@@ -206,3 +206,65 @@ Notes for T76c (mouse, focus, clicks):
   kernel's panels only.
 - Input: F1 to F3 arrive as `kbd::F1..` private-use chars in `shell::poll_input`; PS/2 aux bytes are still dropped
   in `kbd.rs`. The runner only runs in `shell::readline` with nothing typed, so mouse polling must not wait on it.
+
+## Results (T76c)
+
+Implementation: `kernel/src/mouse.rs` (the i8042 aux port switched on with the GUI, polled, 3-byte packets, the last 64
+kept for `/dev/input/mice`), `kbd.rs` (aux bytes go to mouse.rs, F1 to F9), `gs.rs` (cursor, focus, clicks, keys, app
+tabs, `/proc/gs/status` and `/proc/gs/apps`), `wasm.rs` (`/dev/gs/new` as `Fd::App`, `/dev/input/mice`), the demo
+`tools/wasm/gsclock` (`/bin/gsclock`), `tools/boottest.py` (scripted mouse and keys) and `tools/vnc_gui.sh`.
+
+- Cursor: a 10 x 16 arrow drawn over the frame with a save-under. A frame takes the cursor off, draws the damaged cells,
+  puts it back, so a move redraws no surface: restore plus draw is the whole cost.
+- Focus and keys: the shown tab has the focus, or the file strip after a click on it (Up, Down, Enter, Esc gives the
+  focus back). A console tab passes keys to the shell as before; a WASI app tab gets them as events (Ctrl-Q stops the
+  program); a viewer tab takes Up, Down, Space and Ctrl-Q (close). F1 to F9 show the tab at that place.
+- Clicks: a tab shows it; a file entry is selected (outlined); a second click on it within half a second, or Enter,
+  opens it at the next idle prompt (a disk read never runs inside input handling): a directory moves the strip, a file
+  opens in a viewer tab (text, up to 256 KiB). A click in a client-owned file strip is left to the client (no input
+  file for panels yet); a click in a WASI app tab becomes `click COL ROW`.
+- App tabs: a program opens `/dev/gs/new` read-write and gets a center tab named after it, shown and focused (at most
+  6, F4 to F9). Writes are the panel command stream on the tab; reads are input events, `key NAME` and `click COL ROW`,
+  waiting up to one second (0 bytes: none came, like a terminal with VMIN 0, VTIME 10). Closing the file, the end of
+  the program or Ctrl-Q removes the tab and frees the surface. ringzero has no background processes, so `!run gsclock`
+  holds the shell while it runs; F1 to F3 still show the console tabs.
+- `/proc/gs` is now a directory: `status` (the T76a/b lines plus focus, selection, mouse, cursor, clicks, tab switches,
+  apps) and `apps` (ID, KEY, NAME, SIZE, WHAT).
+- The T76b screenshot showed kernel log lines in the agent tab: they were read_log's tool result. With the GUI on that
+  result now goes to the log tab and the agent tab gets a note; the serial console is unchanged.
+
+Proven in QEMU/KVM (2B q8, 8 vCPUs, BIOS, 1280x800, PS/2 mouse driven by the monitor's `mouse_move` and
+`mouse_button`, keys by `sendkey`, all through `tools/boottest.py`; the lines are from `/proc/gs/status`, `/proc/gs/apps`
+and program output):
+
+| Behavior | Evidence |
+|---|---|
+| clicks on the `shell` and `log` tabs, then F2 | `clicks: 2, last: tab log`, `tab switches: 3, last: shell (F2)` |
+| click on `notes/`, Down, Up, Enter | `focus: files`, `files: /notes`, `clicks: 3, last: files /notes` |
+| double click on `readme.md`, Space, Down | `1   F4   readme.md   123x41   viewer /notes/readme.md`, status line `lines 42-81 of 215` |
+| F4, Ctrl-Q on the viewer | `/proc/gs/apps` empty again |
+| `!run gsclock`, `a`, a click in the tab, `q` | `gsclock: 3 events, last key a, last click 58 17` and its own line `2   F4   gsclock   123x41   wasi gsclock`; `[wasm] exit 0`, then no tab |
+| `!run gsclock`, F1, F4, Ctrl-Q | `[wasm] interrupted`, no tab, `apps: 0 open, 3 opened since the GUI went on` |
+| `!run od -An -tx1 -N6 /dev/input/mice` | `18 9c 64 18 9c 64` (two packets: bit 3 set, dx -100, dy +100 up) |
+| read_log turn | the agent tab shows `[tool] -> read_log: the kernel log lines are in the log tab (F3)` |
+| mouse packets | `mouse: PS/2 aux on, 72 packets, 0 out of sync` |
+
+Measures (same ISOs and disk, `DISK=... NET=1`):
+
+| Measure | Result |
+|---|---|
+| Cursor move (restore + draw, 160 pixels) | 33 to 66 us, typically 40 us; no surface damaged |
+| Decode tok/s, CPU engine, `/bench` x5, GUI off, two boots | 31.06, 39.04, 38.61, 39.16, 38.70; 38.74, 37.88, 36.90, 36.73, 39.52: median 38.66 |
+| Decode tok/s, CPU engine, `/bench` x5, GUI on, two boots | 38.46, 39.17, 39.05, 37.87, 38.99; 38.44, 37.94, 37.15, 38.48, 39.06: median 38.47 (-0.5 %, within 2 %) |
+| Decode tok/s, `/bench` while the mouse moves (one run, 72 packets) | 36.75 (inside the spread of the runs above) |
+| Server CPU share during the five benches, GUI on | 0.44 to 0.46 % |
+
+GUI off (the default ISO): SELFTEST PASS, `/prefill` kv+deltanet fnv `0x59a85b34408e94fc` (unchanged; the same with
+the GUI on); the mouse stays off. The GPU build (`cargo build --features gpu`) compiles; not run on the GPU.
+
+Harness notes: QEMU holds what does not fit its PS/2 queue until the next mouse event, so `MOVE` ends with empty
+moves; and QEMU stalls the guest's serial output while nobody reads it, so the immediate items keep reading it.
+
+Known limits: a program run from the shell holds the shell while its tab is open; panels taken by a client get no
+clicks; mouse packets are read where the keyboard is (the shell's input poll, between tokens, between wasm fuel
+slices), so a long stretch without a poll delays the cursor (not seen in these runs).

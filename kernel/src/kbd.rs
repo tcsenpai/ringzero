@@ -45,8 +45,9 @@ pub static LAYOUTS: [Layout; 2] = [
 /// Arrow keys (history), private-use chars the shell turns into ESC [ A / ESC [ B.
 pub const UP: char = '\u{E000}';
 pub const DOWN: char = '\u{E001}';
-/// T76a: F1, F2, F3 show the GUI's console tabs (agent, shell, log).
+/// T76a: F1, F2, F3 show the GUI's console tabs (agent, shell, log); T76c: F4 to F9 the app tabs.
 pub const F1: char = '\u{E002}';
+pub const F9: char = '\u{E00A}';
 
 static mut LAYOUT: usize = 1; // default: it
 static mut SHIFT: bool = false;
@@ -80,17 +81,21 @@ fn lookup(sc: u8) -> char {
     (if shift { US_HI } else { US_LO })[sc as usize] as char
 }
 
-/// Decode one scancode byte, if the controller has one. Returns a character for key presses.
+/// Decode one scancode byte, if the controller has one. Returns a character for key presses. T76c: mouse (aux)
+/// bytes on the way go to mouse.rs.
 pub fn getc() -> Option<char> {
-    let (st, sc): (u8, u8);
+    let (mut st, mut sc): (u8, u8);
     unsafe {
-        asm!("in al, 0x64", out("al") st, options(nomem, nostack));
-        if st & 1 == 0 {
-            return None;
-        }
-        asm!("in al, 0x60", out("al") sc, options(nomem, nostack));
-        if st & 0x20 != 0 {
-            return None; // mouse byte
+        loop {
+            asm!("in al, 0x64", out("al") st, options(nomem, nostack));
+            if st & 1 == 0 {
+                return None;
+            }
+            asm!("in al, 0x60", out("al") sc, options(nomem, nostack));
+            if st & 0x20 == 0 {
+                break;
+            }
+            crate::mouse::byte(sc);
         }
         if sc == 0xE0 {
             E0 = true;
@@ -110,7 +115,7 @@ pub fn getc() -> Option<char> {
             (true, 0x1C) => return Some('\n'), // keypad enter
             (true, 0x48) => return Some(UP),
             (true, 0x50) => return Some(DOWN),
-            (false, 0x3B..=0x3D) => return char::from_u32(F1 as u32 + sc as u32 - 0x3B),
+            (false, 0x3B..=0x43) => return char::from_u32(F1 as u32 + sc as u32 - 0x3B),
             (true, _) => {}                    // shortcut: left/right and other extended keys ignored
             (false, s) if s < 0x80 => {
                 let c = lookup(s);

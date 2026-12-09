@@ -1,0 +1,10 @@
+[package]
+name = "gsclock"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "T76c: a GraphicServer app tab (/dev/gs/new): a clock that shows its keys and clicks (build: tools/wasm_apps.sh)"
+
+[profile.release]
+opt-level = "s"
+strip = true

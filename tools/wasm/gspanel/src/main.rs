@@ -1,7 +1,7 @@
 // T76b: a WASI client of the ringzero GraphicServer. The kernel runs it once a second at the idle prompt to fill the
 // events and files panels; anyone can run it too (a run from the shell takes the panel until `release`).
 //   gspanel events          the event switch, counts and the last lines of /proc/agentd/events
-//   gspanel files           the directory the shell or the agent last worked in (`files:` in /proc/gs)
+//   gspanel files           the directory the shell or the agent last worked in (`files:` in /proc/gs/status)
 //   gspanel release PANEL   give PANEL back to the kernel
 // The panel's size comes from reading /dev/gs/PANEL; every command is one line (that file has the format). Rows are
 // written whole and padded, never cleared: the server redraws only the cells that changed.
@@ -76,7 +76,7 @@ fn events(p: &mut Panel) {
 }
 
 fn files(p: &mut Panel) {
-    let gs = fs::read_to_string("/proc/gs").unwrap_or_else(|e| fail("/proc/gs", e));
+    let gs = fs::read_to_string("/proc/gs/status").unwrap_or_else(|e| fail("/proc/gs/status", e));
     let dir = gs.lines().find_map(|l| l.strip_prefix("files: ")).unwrap_or("/").to_string();
     p.title("FILES", &format!("{}  gspanel", dir));
     let mut v: Vec<(String, bool, u64)> = match fs::read_dir(&dir) {

@@ -4,6 +4,7 @@
 # sha256sum. Each step is skipped when its output exists. Every download is pinned by version and SHA-256.
 #   rztest.wasm     tools/wasm/rztest (our WASI checks)
 #   gspanel.wasm    tools/wasm/gspanel (T76b: a GraphicServer client, draws a panel through /dev/gs)
+#   gsclock.wasm    tools/wasm/gsclock (T76c: a GraphicServer app tab through /dev/gs/new, a clock)
 #   coreutils.wasm  uutils coreutils, multicall (`coreutils ls /`), feature feat_wasm, from crates.io (--locked)
 #   rg.wasm         ripgrep, from crates.io
 #   qjs.wasm        QuickJS-ng, the official prebuilt qjs-wasi.wasm from its GitHub release
@@ -60,6 +61,10 @@ crate() { # crate NAME VERSION [cargo flags...]: cargo install into $OUT/root
 [ -e "$OUT/gspanel.wasm" ] && [ -z "$(find tools/wasm/gspanel -type f -newer "$OUT/gspanel.wasm" -not -path '*/target/*')" ] || {
     cargo build -q --release --target $T --manifest-path tools/wasm/gspanel/Cargo.toml --target-dir "$OUT/target"
     cp "$OUT/target/$T/release/gspanel.wasm" "$OUT/"
+}
+[ -e "$OUT/gsclock.wasm" ] && [ -z "$(find tools/wasm/gsclock -type f -newer "$OUT/gsclock.wasm" -not -path '*/target/*')" ] || {
+    cargo build -q --release --target $T --manifest-path tools/wasm/gsclock/Cargo.toml --target-dir "$OUT/target"
+    cp "$OUT/target/$T/release/gsclock.wasm" "$OUT/"
 }
 [ -e "$OUT/coreutils.wasm" ] || { crate coreutils $COREUTILS --no-default-features --features feat_wasm; cp "$OUT/root/bin/coreutils.wasm" "$OUT/"; }
 [ -e "$OUT/rg.wasm" ] || { crate ripgrep $RIPGREP; cp "$OUT/root/bin/rg.wasm" "$OUT/"; }
