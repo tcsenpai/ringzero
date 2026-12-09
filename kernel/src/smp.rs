@@ -372,6 +372,13 @@ pub fn start(mp: &MpResponse) -> u64 {
     let online = unsafe { tp_n_online.load(Acquire) } as u64;
     MAX_THREADS.store(online + 1, Relaxed);
     BASE.store(online + 1, Relaxed);
+    // T170: under a hypervisor (CPUID 1 ECX bit 31) decode runs on 3/4 of the CPUs and the rest sleep: measured on
+    // 8 vCPUs, +2..5% when the host has spare cores and +120% when the vCPUs share fewer host cores
+    // (docs/research/MT_CORES.md). Bare metal keeps every core (not measured there).
+    let n = online + 1;
+    if unsafe { core::arch::x86_64::__cpuid(1) }.ecx & (1 << 31) != 0 && n >= 4 {
+        PHASE_THREADS[DECODE].store(n - n / 4, Relaxed);
+    }
     unsafe { addr_of_mut!(tp_n_threads).write_volatile(online + 1) };
     crate::klog!(b'I',
         "smp:  {} of {} APs online in the worker loop, x2APIC={}, TSC-deadline idle timer={}",
