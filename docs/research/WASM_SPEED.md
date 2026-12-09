@@ -502,3 +502,118 @@ All accessed 2026-12-09.
 | XCC at the pinned commit (malloc, stdio, syscalls, xcc driver) | https://github.com/tyfkda/xcc/tree/761375d2841ec3648dd3d53dd6a3b9a2f9e2eb55 |
 | musl 1.2.5 startup and malloc syscalls | https://git.musl-libc.org/cgit/musl/tree/src/thread/x86_64/__set_thread_area.s?h=v1.2.5 , src/env/__init_tls.c, src/malloc/mallocng/glue.h |
 | ringzero measurements | docs/research/XCC.md, docs/M5B_WASI_RESULT.md, kernel/src/wasm.rs |
+
+## Stage 1 spike (T190): Wasmtime AOT in the kernel
+
+Branch-only spike behind the Cargo feature `wasmtime` (`make iso WASMTIME=1`), off by default. Goal: remove the
+biggest risk of Stage 1 before the full task. Measured on the build box (AMD Ryzen AI 9 HX 370, KVM guest, 8 vCPU,
+one QEMU at a time), 2026-12-09.
+
+### Result: it links and runs
+
+- `kernel/src/wt.rs`: Wasmtime 44.0.3, `default-features = false, features = ["runtime"]`, no Cranelift in the
+  kernel. `!wt PATH.cwasm [ARGS...]` (hidden, feature builds only) deserializes a module, links a minimal WASI
+  preview1 subset (args, environ, clock_time_get, random_get, fd_write to the console, fd_fdstat_get,
+  proc_exit; every other import returns ENOSYS) and calls `_start` on the private 1 MiB run stack.
+- `tools/wtc`: host precompiler (`wtc IN.wasm OUT.cwasm`), `Config::target("x86_64-unknown-none")`, SSE3, SSSE3,
+  SSE4.1, SSE4.2 and FMA enabled so compiled code makes no float libcalls. Both sides include
+  `kernel/src/wt_config.rs` (no virtual memory: `memory_reservation(0)`, `memory_guard_size(0)`,
+  `memory_init_cow(false)`, `signals_based_traps(false)`; `epoch_interruption(true)`), so the tunables recorded in
+  a .cwasm always match the loader.
+- It linked on the first try: the only symbols the kernel provides are `wasmtime_tls_get`/`wasmtime_tls_set` (one
+  static pointer: wasm runs on the BSP only) and `wasmtime_page_size`; `nm` shows no undefined symbols. No C helpers
+  are built for this target (Wasmtime's build.rs skips them without a supported OS or `debug-builtins`).
+- Boot log (`!wt /bench/wtbench.cwasm hello a b`): `hello from wtbench (4 args)`, then
+  `[wt] exit 0 in 15.008 ms (load 0.147 ms, link+instantiate 0.088 ms, run 14.772 ms)`. The hello's 15 ms is
+  console output: wasmi's `!run /tmp/h.wasm` (one `printf`) also takes 15 ms.
+  `hello-c.cwasm` and `hello-xcc.cwasm` (the shipped test apps) load and run but exit 1 at their file round trip,
+  because `path_open` is ENOSYS in the spike's WASI subset: expected, T190 ports the real WASI layer.
+- Default build unchanged: the same tree without the feature boots with `SELFTEST PASS` and `/prefill 32` state
+  `kv+deltanet fnv 0x59a85b34408e94fc` (logits `0xf5b49508f720238c`); the feature build gives the same two lines.
+
+### Toolchain and versions
+
+| Wasmtime | rust-version | |
+|---|---|---|
+| 51.0.1 | 1.97 | needs a bump of 5 releases |
+| 45.0.3 | 1.93 | |
+| **44.0.3** | **1.92** | newest that builds with the pinned 1.92.0 (verified in `kernel/rust-toolchain.toml`); used |
+
+Wasmtime 44 already has everything the spike needs: `Config::with_custom_code_memory` (`CustomCodeMemory`),
+`x86_float_abi_ok`, `detect_host_feature`, `signals_based_traps(false)`, `epoch_interruption`, `with_host_memory`.
+No toolchain bump is needed for Stage 1, so its cost was not measured. Staying on 44 means taking its patch
+releases only; a later move to a newer Wasmtime is a toolchain bump plus recompiling every .cwasm.
+
+### Kernel hooks and mem.rs
+
+| Hook | Spike | For T190 |
+|---|---|---|
+| TLS pointer | static `AtomicPtr` (one run at a time, BSP) | same |
+| executable code | `CustomCodeMemory`: `publish_executable` makes the 4 KiB pages of `.text` read-only and executable (`mem::protect`, splitting the 2 MiB arena pages with the same code as `unmap_page`, now shared as `leaf_4k`), `unpublish_executable` makes them writable before the heap reuses them | the page-table pool is 256 KiB (64 tables) and each 2 MiB heap page that ever held code stays split: reserve one pre-split code region instead |
+| W^X | works: the boot reports `CR0.WP=1 EFER.NXE=1`, so read-only binds ring 0 too | **the arena (kernel heap included) is mapped `0x83`, without NX: all heap data is executable today.** Set bit 63 on the arena map (NXE is on) so only published code runs |
+| linear memory | plain heap allocation (wasmtime's no-VM `Vec`) | `with_host_memory` into the wasm slot |
+| traps | explicit checks in the code (`signals_based_traps(false)`), trap unwinding by frame pointers | same; no #PF/#DE handler involved |
+| Ctrl-C, budget | not enforced: the epoch never advances (the TSC-deadline timer, vector 0xF1, only wakes the idle BSP and is EOI-only) | a Rust handler on a periodic timer while wasm runs calls `Engine::increment_epoch`; `epoch_deadline_callback` checks Ctrl-C and the budget. The spike's numbers already include the deadline checks |
+| floats | compiled code uses XMM in ring 0; the kernel's Rust is soft-float | nothing seen; wasm and the NASM engine do not interleave on the BSP |
+
+### Speed (same boot, same module, median of 5 alternating runs)
+
+`wtbench` (`tools/wtbench`, Rust, wasm32-wasip1, 108 KB; .cwasm 700 KB) times each kernel itself through
+`clock_time_get`, so both engines are measured the same way. Checksums match on every run of both engines.
+
+| Kernel | wasmi 2.0.3 | Wasmtime 44 AOT | speedup |
+|---|---:|---:|---:|
+| list (linked-list insert sort + find) | 46.6 ms | 2.85 ms | 16.3x |
+| matrix (120x120 i32) | 36.4 ms | 2.67 ms | 13.6x |
+| state (CoreMark state machine) | 89.6 ms | 12.2 ms | 7.3x |
+| crc (CRC16, 4 M bytes) | 667.5 ms | 40.1 ms | 16.6x |
+| floats (f64 sqrt/sin loop) | 1988 ms | 138.2 ms | 14.4x |
+| hostcall (clock_time_get via `Instant::elapsed`) | 399 ns/call | 83 ns/call | 4.8x |
+| **total** | **2892 ms** | **298.8 ms** | **9.7x** |
+
+Load cost of the .cwasm: 0.11-0.16 ms deserialize, 0.06-0.09 ms link and instantiate. One Wasmtime run of five was
+30% faster on every kernel (214 ms), and wasmi's total ranged 2737-3090 ms: the CPU has two core types, so
+variance comes from where the vCPU lands; the medians are stable.
+
+### Size
+
+Kernel ELF `.text` 5,292,094 -> 5,873,390 bytes (**+581 KB**), stripped ELF +582 KB, ISO +0.8 MB. This includes
+the `runtime` feature's Pulley interpreter (the `runtime` feature always pulls it in).
+
+### Coexistence
+
+In the same boot as the `!wt` runs: `!run ls /bin`, `!run lua -v`, `!run jq -n 1+1`, `!run echo still wasmi` and
+the wasmi bench runs all work; `!wt` after them works again. A second boot with XCC on the disk: `!run cc -o /tmp/h.wasm /bench/hello.c` (608 ms, 10 M fuel),
+`!run /tmp/h.wasm` prints `hello 42`, then `!wt /bench/wtbench.cwasm hello`, then the cc-built program again and a
+second cc compile (595 ms) and run: all exit 0. GUI app tabs use the same `wasm::run` path (`panel_run`), which the
+feature does not touch.
+
+### Ring 0 vs ring 3
+
+Wasmtime's compiled code does not stay inside the module: it reads the `VMContext` and the store's runtime state
+(tables, memory definitions, the epoch deadline), and calls the runtime directly for libcalls (memory.grow, table
+ops, raising a trap) and for every host function (the wasm-to-array trampoline is a native call into Rust). Running
+only the code in ring 3 would make each of those a privilege switch, which Wasmtime has no support for. Ring 3
+therefore means the whole runtime, the store and a WASI shim in a user process, with WASI calls becoming syscalls.
+
+| | ring 0, hash-pinned .cwasm | ring 3 process |
+|---|---|---|
+| what it needs | this spike + WASI port + epoch tick + hash manifest | T32's core (user segments, TSS `rsp0`, `syscall`/`sysret`, a user address space, ring-3 fault kill) plus a user-mode build of Wasmtime with its own allocator, and the WASI layer as a syscall layer that validates user pointers |
+| effort (estimate) | 5-8 days (T188 estimate, the risky part now done) | 5-8 days + 8-12 days |
+| cost per WASI call | 83 ns measured (direct call) | + one syscall round trip: **57 ns** measured for `getppid` under Linux on the same CPU (no KPTI: not affected by Meltdown), so about 140 ns (estimate), still about 3x below wasmi's 399 ns |
+| compute | as measured | the same: no transitions inside wasm code |
+| a bad .cwasm or a Cranelift miscompile | kernel compromise; mitigated by trusting only .cwasm files whose SHA-256 is built into the kernel, stored where programs cannot write, and W^X on code pages | contained in the process (the kernel half is supervisor-only) |
+
+**Recommendation for T190: ring 0 with hash-pinned .cwasm.** The .cwasm files are built on the build box from the
+same sources as the kernel, so pinning them makes them as trusted as the kernel image itself; the remaining risk is a
+Cranelift miscompile, the same class of risk as a rustc miscompile of the kernel. Ring 3 costs about twice the work
+for no speed gain and pays off only together with T32 (native ELF): do it there, and move the Wasmtime runtime into
+that user process then.
+
+### Blockers and work list for T190
+
+None blocking. In order: port wasm.rs's WASI host layer to Wasmtime's `Linker`/`Caller` (the spike's subset is
+not enough for file programs); epoch tick on a timer while wasm runs; SHA-256 manifest of the .cwasm set built into
+the kernel, files under /var/lib/ringzero; NX on the arena and a dedicated pre-split code region; linear memory in
+the wasm slot; `wtc` run by `make wasm-apps` and `make xcc`; XCC modules with legacy exceptions lowered on the host
+before precompiling (or left on wasmi); `!run` picks the .cwasm when one matches, else wasmi.
