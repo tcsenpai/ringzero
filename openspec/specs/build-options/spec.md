@@ -166,12 +166,16 @@ Source: Makefile FAULTTEST, target kernel; kernel/src/fault.rs TEST; kernel/src/
 - **THEN** the shell answers that the command is unknown
 
 ### Requirement: C compiler on the disk
-`make xcc` SHALL refuse while a guest has the disk open, and otherwise build XCC at the commit pinned in tools/xcc.sh (wcc natively, then cc.wasm and XCC's libc with wcc) and copy cc.wasm to /bin, the headers to /usr/include, wcrt0.a and wlibc.a to /usr/lib and XCC's license to /usr/share/licenses/xcc, replacing same-name files and keeping every other file.
-Source: Makefile target xcc; tools/xcc.sh
+`make xcc` SHALL refuse while a guest has the disk open, and otherwise reset XCC to the commit pinned in tools/xcc.sh, apply tools/xcc/libc.patch to its libc, build it from clean (wcc natively, then cc.wasm and XCC's libc with wcc) and copy cc.wasm to /bin, the headers to /usr/include, wcrt0.a and wlibc.a to /usr/lib and XCC's license to /usr/share/licenses/xcc, replacing same-name files and keeping every other file.
+Source: Makefile target xcc; tools/xcc.sh; tools/xcc/libc.patch
 
 #### Scenario: Guest running
 - **WHEN** a guest has build/disk.img open
 - **THEN** `make xcc` prints `refusing: a guest has build/disk.img open`
+
+#### Scenario: Patched libc
+- **WHEN** `make xcc` has run
+- **THEN** XCC's tree in XCC_DIR/src differs from the pinned commit only by tools/xcc/libc.patch, and wlibc.a's malloc is the size-class allocator
 
 ### Requirement: Lua sources on the disk
 `make lua-src` SHALL refuse while a guest has the disk open, and otherwise fetch Lua and its test suite at the version and sha256 pinned in tools/lua.sh, apply tools/lua/lua-5.4.8-wcc.patch, and copy the sources, tools/lua/rz, the test files, check.lua and repl.txt to /usr/src/lua on the disk, and write the ringzero build commands to LUA_DIR/cmds.txt.

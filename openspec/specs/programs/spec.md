@@ -293,6 +293,18 @@ Source: tools/lua.sh; tools/lua/lua-5.4.8-wcc.patch; tools/lua/rz; Makefile targ
 - **WHEN** the user runs `!run /usr/src/lua/lua.wasm /usr/src/lua/check.lua` after the build
 - **THEN** it prints `check: 20 ok` and the run ends with `exit 0`
 
+### Requirement: C compiler's libc
+The libc that cc.wasm is built with and links into programs (XCC's, with tools/xcc/libc.patch) SHALL allocate in O(1) with size classes, buffer writes to regular files fully, and give a character pushed back by ungetc to the next read of any kind.
+Source: tools/xcc/libc.patch; tools/xcc.sh
+
+#### Scenario: ungetc then fread
+- **WHEN** a program built by cc reads a character with fgetc, pushes it back with ungetc and calls fread for 3 bytes
+- **THEN** fread returns 3 and its first byte is the pushed-back character
+
+#### Scenario: hex float without digits
+- **WHEN** Lua built by cc runs `print(tonumber("0x 2"))`
+- **THEN** it prints `nil`
+
 ## Open questions
 - OPEN: pure C loops inside MicroPython (a huge bigint power such as `10**10**8`, a giant str()) never reach the VM hook, so the budget and Ctrl-C may not stop them; stated only in a comment (kernel/src/upy.rs:4-7) and docs/M5_MICROPYTHON_RESULT.md, not confirmable from the code paths.
 - docs/M5B_WASI_RESULT.md says rztest passes 20 of 20 checks and the CPU bench runs about 10x slower than native: measurements, not confirmable in code.

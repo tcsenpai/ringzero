@@ -478,3 +478,23 @@ WASMTIME=.../wasmtime XCC_ROOT=build/xcc/root python3 tools/trainv3/ccgen.py gen
 python3 tools/toolds2/validate.py build/t187rec/*.jsonl; python3 tools/taskbench/leak.py build/t187rec
 python3 tools/toolds2/build.py export build/t187rec/train.jsonl build/t187rec/lora_train.jsonl
 ```
+
+## T189: a faster libc
+
+`tools/xcc.sh` now applies `tools/xcc/libc.patch` to the pinned checkout (reset and cleaned first, so no object of
+the old libc survives) before it builds; cc.wasm and every program it links get the patched libc. The malloc that
+T185 put in Lua's `rz.c` moved there (size classes of 16, 24, 32, 48, ... bytes, O(1)), the stream buffers grew to
+4 KiB, fgetc reads from the buffer, files are no longer flushed at every newline, and three of the libc bugs left
+above are fixed (ungetc then fread, strtod on `0x 2` and on a hex `p` without digits, printf `%f` of 1e18 and
+above). Measured on ringzero (same kernel, docs/research/WASM_SPEED.md, Stage 0 results):
+
+| | before | after |
+|---|---:|---:|
+| hello.c | 604 ms | 54 ms |
+| tests/valtest.c | 7.7 s | 0.48 s |
+| Lua's lvm.c (`-O2`) | 40 to 88 s | 1.2 s |
+| Lua 5.4.8, 34 compiles + link | 840 s | 17.1 s |
+| XCC's suite on ringzero | 202/203 | 202/203 (the same file test check, the cwd) |
+| Lua official test files | 24/28 | 24/28: strings.lua now stops at 273, math.lua at 606, files.lua at 248 (all later than before), attrib.lua at 33 |
+
+On the host XCC's harness gives the same 201/203 verdicts with the patched libc as without it.

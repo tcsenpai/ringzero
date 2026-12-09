@@ -1,5 +1,6 @@
 // T185: the libc functions Lua 5.4 needs and XCC's libc (wcc, wasm32-wasip1) does not have. Small on purpose:
 // the C locale, UTC time, no signals, no shell. Built on ringzero next to Lua's own files.
+// (T189: the fast malloc that was here is now in XCC's libc, tools/xcc/libc.patch)
 #include <locale.h>
 #include <math.h>
 #include <signal.h>
@@ -7,84 +8,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>  // sbrk
-
-// XCC's malloc is K&R's: free() walks the whole free list, and a Lua heap of many small blocks spent 99.6% of
-// its time there (locals.lua: 63 s under node instead of a fraction of a second). Power-of-two size classes with
-// one free list each: O(1) malloc and free, at most 2x the request; the class sits in an 8-byte header.
-// shortcut: freed memory is reused only for its own class and never returned, fine for a program run
-#define RZ_MINSHIFT 4   // 16 bytes
-#define RZ_CLASSES 28   // up to 2 GiB
-static void *rz_free_list[RZ_CLASSES];
-
-static int rz_class(size_t n) {
-  int c = 0;
-  size_t s = (size_t)1 << RZ_MINSHIFT;
-  while (s < n + 8) {
-    s <<= 1;
-    if (++c >= RZ_CLASSES)
-      return -1;
-  }
-  return c;
-}
-
-void *malloc(size_t n) {
-  int c = rz_class(n);
-  if (c < 0)
-    return NULL;
-  char *p = rz_free_list[c];
-  if (p != NULL) {
-    rz_free_list[c] = *(void **)(p + 8);
-  } else {
-    static int aligned;
-    if (!aligned) {  // blocks start on 16 bytes
-      aligned = 1;
-      sbrk((16 - ((intptr_t)sbrk(0) & 15)) & 15);
-    }
-    p = sbrk((intptr_t)1 << (c + RZ_MINSHIFT));
-    if (p == (char *)-1)
-      return NULL;
-  }
-  *(long long *)p = c;
-  return p + 8;
-}
-
-void free(void *ptr) {
-  if (ptr == NULL)
-    return;
-  char *p = (char *)ptr - 8;
-  int c = (int)*(long long *)p;
-  *(void **)(p + 8) = rz_free_list[c];
-  rz_free_list[c] = p;
-}
-
-void *realloc(void *ptr, size_t n) {
-  if (ptr == NULL)
-    return malloc(n);
-  if (n == 0) {
-    free(ptr);
-    return NULL;
-  }
-  int c = (int)*(long long *)((char *)ptr - 8);
-  size_t have = ((size_t)1 << (c + RZ_MINSHIFT)) - 8;
-  if (n <= have && n > have / 2)
-    return ptr;  // same class
-  void *q = malloc(n);
-  if (q != NULL) {
-    memcpy(q, ptr, n < have ? n : have);
-    free(ptr);
-  }
-  return q;
-}
-
-void *calloc(size_t a, size_t b) {
-  if (b != 0 && a > (size_t)-1 / b)
-    return NULL;
-  void *p = malloc(a * b);
-  if (p != NULL)
-    memset(p, 0, a * b);
-  return p;
-}
 
 char *setlocale(int category, const char *locale) {
   (void)category;

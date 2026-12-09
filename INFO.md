@@ -330,14 +330,17 @@ the result. Open files keep their FAT handle for the run (sqlite's random I/O), 
 C compiler (T184): `make xcc` builds [XCC](https://github.com/tyfkda/xcc)'s wcc at a pinned commit
 (`tools/xcc.sh`) as a WASI program and puts it on the disk as `/bin/cc.wasm`, with its headers in `/usr/include`,
 its libc in `/usr/lib` and its license in `/usr/share/licenses/xcc`. `!run cc -o /t/hello.wasm /t/hello.c`, then
-`!run /t/hello.wasm`; one file per run (no make), objects with `-c`. hello.c takes about 0.6 s. XCC's own wasm test
+`!run /t/hello.wasm`; one file per run (no make), objects with `-c`. hello.c takes about 0.05 s, Lua's lvm.c about 1.2 s. XCC's own wasm test
 suite passes 202 of 203 on ringzero (201 under wasmtime on the host). setjmp/longjmp work (T185): wcc emits the
 legacy WebAssembly exception instructions, which wasmi does not have, so the kernel lowers such a module to plain
 wasm when it loads it (`kernel/src/wasm_eh.rs`; a module without a tag section loads unchanged). cc.wasm also builds
-itself on ringzero (133 s). Lua (T185): `make lua-src` puts Lua 5.4.8, patched for wcc, in `/usr/src/lua`;
+itself on ringzero (133 s, measured with the old libc). Lua (T185): `make lua-src` puts Lua 5.4.8, patched for wcc, in `/usr/src/lua`;
 the commands in `build/lua/cmds.txt` (one `!run cc -c` per file, then the link) build `/usr/src/lua/lua.wasm` on
-ringzero in 14 minutes, with pcall/error, the REPL and files working; 24 of the 28 official test files pass. A big C file takes longer than the 60 s budget
-on the interpreter: raise it with `!write /sys/module/ringzero/parameters/wasm_timeout 600`. The agent compiles too (T187): it writes the
+ringzero in about 17 s, with pcall/error, the REPL and files working; 24 of the 28 official test files pass. XCC's libc
+is patched by ringzero (T189, `tools/xcc/libc.patch`): an O(1) size-class malloc, 4 KiB stream buffers, files not
+flushed at each newline, and fixes for ungetc then fread, strtod on `0x 2` and printf `%f` of large numbers; before
+it the same build took 14 minutes. A long computation can still pass the shell's 60 s budget: raise it with
+`!write /sys/module/ringzero/parameters/wasm_timeout 600`. The agent compiles too (T187): it writes the
 .c file, runs `cc -o /PATH.wasm /PATH.c` with run_wasm, reads the errors, fixes the file and runs the program.
 Results: [docs/research/XCC.md](docs/research/XCC.md).
 
