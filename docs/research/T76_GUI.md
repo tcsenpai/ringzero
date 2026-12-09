@@ -92,7 +92,22 @@ Measured on the 2B q8 ISO, QEMU/KVM, 8 vCPUs, BIOS, 1280x800 (`gui.bench`, 100 f
 | Server CPU share during a chat turn (146 tokens, 4.3 s) | 2606 us of 4720 ms between two reads of /proc/gs: 0.06 % |
 | Decode tok/s, CPU engine, `/bench` x5, GUI off | 38.49, 39.00, 39.09, 39.32, 39.65: median 39.09 |
 | Decode tok/s, CPU engine, `/bench` x5, GUI on | 38.26, 38.30, 38.77, 40.08, 40.16: median 38.77 (-0.8 %, within 2 %) |
-| GPU engine | not measured yet |
+| Decode tok/s, GPU engine, `/bench` x5, GUI off | 157.23, 157.28, 157.34, 157.36, 157.40: median 157.34 |
+| Decode tok/s, GPU engine, `/bench` x5, GUI on | 166.95, 167.01, 167.16, 167.83, 168.06: median 167.16 (+6.2 %) |
+
+GPU engine (measured after T76c, kernel of 483cbc2): RTX 3080 Laptop passed through to a q35 + OVMF guest, 12 vCPUs,
+GOP framebuffer 1280x800, the GPU A1 build (`make kernel GPU=1 MANUAL_VECTORS=0`, base 2B, `.asmbin` with llama.cpp
+rounding on the CPU, the same GGUF on the GPU). Two ISOs that differ only in `gui` on the kernel command line, one boot
+each. The boot check's own bench runs before the GUI starts, so the shell was driven over the guest's PS/2 keyboard:
+`!kbd us`, `!write /sys/module/nvidia/parameters/enable Y`, then `/bench` five times (64 tokens, CPU sampler, engine
+gpu). Both boots: SELFTEST PASS, GPU CHECK PASS (worst prefill cos 0.999454, worst decode-step cos 0.997838), boot
+bench through llm.rs 156.93 (GUI off) and 156.96 tok/s (GUI on, not started yet).
+
+The GUI is faster, not slower: the bench's `output` time drops from 28 or 29 ms per 64 tokens (the full-screen
+framebuffer console draws every token's glyphs and scrolls) to 2 to 4 ms (the server redraws only the damaged cells of
+the agent tab), and that 25 ms is the whole difference in decode time (400 ms vs 375 to 377 ms). At 157 tok/s a token
+takes 6.4 ms, so the console's text drawing is a visible share of it; on the CPU engine (25 ms per token) it is not.
+The GUI-on runs creep from 2 to 4 ms of output over the five benches (the agent tab filling up).
 
 GUI off (the default ISO): SELFTEST PASS, `/prefill` kv+deltanet fnv `0x59a85b34408e94fc` (unchanged; also with the
 GUI on), the framebuffer console draws through the same code as before. Turning the GUI on and off at runtime with
