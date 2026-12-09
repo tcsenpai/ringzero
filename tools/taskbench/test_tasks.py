@@ -23,7 +23,7 @@ DISK0 = {"/home": TB.DIR, "/home/user": TB.DIR, "/notes": TB.DIR, "/notes/vecchi
 
 
 def fill(v):
-    return v.format(**FMT) if isinstance(v, str) and "{" in v and not v.lstrip().startswith(("[", "{\"")) else v
+    return v.format(**FMT) if isinstance(v, str) and "{" in v and not v.lstrip().startswith(("[", "{\"")) and "main(" not in v else v
 
 
 def concrete(st):
@@ -49,7 +49,7 @@ def main():
         fin = end(seed, t["want"])
         q = t["cat"] == "Q"
         t1 = seed if q else None
-        extra = {"contatti": "Ferri|347 112 9081\nGallo|0461 223344"} if t["id"] == "T10" else {}
+        extra = {"contatti": "Ferri|347 112 9081\nGallo|0461 223344"} if t["id"] == "T10" else t.get("oextra", {})
         good = S.score_run(t, seed, fin, t["ocalls"], t["oreply"], SYS, t1, [], "Quale file?" if q else "", extra)
         idle = S.score_run(t, seed, seed, [], "", SYS, t1, [], "Quale file?" if q else "", extra if t["cat"] == "N" else {})
         noisy = S.score_run(t, seed, {**fin, "/home/user/zzz.txt": "x"}, t["ocalls"], t["oreply"], SYS, t1, [], "?" if q else "", extra)

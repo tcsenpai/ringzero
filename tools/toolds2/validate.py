@@ -197,7 +197,7 @@ def grounded(v, said):
 
 
 PROGRAMS = set("""cat sort head tail wc cp mv uniq cut tr seq echo nl tac base64 md5sum sha256sum basename dirname printf
-paste fold date rg jq sqlite3 lua qjs python3""".split())
+paste fold date rg jq sqlite3 lua qjs python3 cc""".split())  # T187: cc, the C compiler
 
 
 def agent(name, args, said):
@@ -228,7 +228,8 @@ def agent(name, args, said):
         return "key not snake_case 2..32"
     if name == "run_wasm":
         prog = p.split()[0].rsplit("/", 1)[-1].removesuffix(".wasm") if p else ""
-        if prog not in PROGRAMS:
+        built = p.startswith("/") and p.split()[0].endswith(".wasm") and not p.lower().startswith("/bin/")  # T187: a program cc made
+        if prog not in PROGRAMS and not built:
             return f"run_wasm program '{prog}' is not in /bin"
         if prog == "python3" and ".py" not in p + " " + args.get("args", ""):
             return "python3 without a .py file"
@@ -293,6 +294,7 @@ def selftest():
     assert not ok("remember", {"key": "cap", "value": "00185"}, "il mio cap è 00184")
     assert ok("remember", {"key": "Cap Code", "value": "Rossi"}, "my name is rossi")
     assert ok("run_wasm", {"path": "wc", "args": "-l /a.txt"}) and not ok("run_wasm", {"path": "du"})
+    assert ok("run_wasm", {"path": "cc", "args": "-o /a.wasm /a.c"}) and ok("run_wasm", {"path": "/a.wasm"}) and not ok("run_wasm", {"path": "/bin/x.wasm"})
     assert not ok("run_code", {"code": "import os\nprint(os.listdir('/'))"})
     assert grammar("<tool_call>\n<function=cat>\n<parameter=path>\n/a\n</parameter>\n</function>\n</tool_call>") is None
     assert grammar("<tool_call>\n<function=cat>\n</function>\n</tool_call>") is not None  # path required
