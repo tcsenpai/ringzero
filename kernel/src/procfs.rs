@@ -13,8 +13,8 @@ const ENTRIES: [&str; 14] = ["cpuinfo", "meminfo", "uptime", "version", "devices
     "net/", "net/dev", "net/route"];
 /// T166: GPU=1 builds add the NVIDIA driver files (Linux's /proc/driver/nvidia layout, one GPU)
 #[cfg(feature = "gpu")]
-const ENTRIES: [&str; 18] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "bus/", "bus/pci/", "bus/pci/devices",
-    "net/", "net/dev", "net/route", "driver/", "driver/nvidia/", "driver/nvidia/information", "driver/nvidia/log"];
+const ENTRIES: [&str; 19] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "bus/", "bus/pci/", "bus/pci/devices",
+    "net/", "net/dev", "net/route", "driver/", "driver/nvidia/", "driver/nvidia/information", "driver/nvidia/log", "driver/nvidia/decode_stats"];
 
 /// (is_dir, size) of a path inside /proc ("" = /proc), or None if it does not exist.
 pub fn entry(r: &str) -> Option<(bool, u64)> {
@@ -61,6 +61,8 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
         "driver/nvidia/information" => crate::gpu::proc_info(&mut o),
         #[cfg(feature = "gpu")]
         "driver/nvidia/log" => crate::gpu::proc_log(&mut o),
+        #[cfg(feature = "gpu")]
+        "driver/nvidia/decode_stats" => crate::gpu::decode_stats(&mut o),
         _ => return None,
     }
     Some(o.into_bytes())

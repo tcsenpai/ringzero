@@ -12,6 +12,7 @@ unsafe extern "C" {
     static mut tp_n_threads: u64;
     static tp_n_online: AtomicU32;
     static tp_n_parked: AtomicU32;
+    static tp_n_excl: AtomicU32;
     static mut tp_park_enable: u32;
     static mut tp_park_tsc: u64;
     static tp_wakeups: u64;
@@ -203,6 +204,12 @@ pub fn park_phase(busy: bool) {
 
 pub fn parked() -> u32 {
     unsafe { tp_n_parked.load(Relaxed) }
+}
+
+/// T173: workers excluded by the phase thread count that are asleep in hlt right now.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub fn excl_asleep() -> u32 {
+    unsafe { tp_n_excl.load(Relaxed) }
 }
 
 pub fn wakeups() -> u64 {

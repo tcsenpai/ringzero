@@ -359,9 +359,11 @@ fn fetch_logits(dst: &mut [f32]) -> bool {
             }
         }
         let lva = *(syms::BM_LOGITS as *const u64);
+        let t0 = smp::rdtsc();
         if entry::<extern "C" fn(u64, u64, u64) -> u32>(24)(RB, lva, v as u64 * 4) != 1 {
             return false;
         }
+        DMA_TSC = smp::rdtsc() - t0;
         let n = dst.len().min(v);
         core::ptr::copy_nonoverlapping(RB as *const f32, dst.as_mut_ptr(), n);
     }
@@ -397,11 +399,47 @@ static mut GPOS: usize = 0;
 /// agent_check's fault injection: the ctx_forward call that brings this to 0 fails as an engine failure would.
 static mut FAIL_IN: u32 = 0;
 
+// T173: where the time of a GPU decode step goes in the agent context (single-token ctx_forward with logits).
+// TSC sums: the engine call (the BSP waits on the GPU), the logits DMA to sysmem, the copy into the CPU logits buffer,
+// and the BSP work between the end of one step and the engine call of the next (pick_next, the tool-call grammar,
+// output, net::tick, the history check). Also the excluded workers asleep in hlt, sampled at each step.
+static mut DMA_TSC: u64 = 0;
+static mut DS_LAST: u64 = 0; // TSC at the end of the last decode step; 0 = the last call was not one
+#[derive(Clone, Copy, Default)]
+struct DecodeStats { steps: u64, engine: u64, dma: u64, copy: u64, gaps: u64, cpu: u64, max_gap: u64, excl: u64, parked: u64 }
+static mut DS: DecodeStats = DecodeStats { steps: 0, engine: 0, dma: 0, copy: 0, gaps: 0, cpu: 0, max_gap: 0, excl: 0, parked: 0 };
+
+pub fn decode_stats_reset() {
+    unsafe { DS = DecodeStats::default() };
+}
+
+/// /proc/driver/nvidia/decode_stats (T173): the GPU decode steps of the agent context since boot or the last reset.
+pub fn decode_stats(o: &mut String) {
+    let d = unsafe { DS };
+    // ns per token (integer: no float formatting in the kernel's prints)
+    let ns = |t: u64, n: u64| smp::tsc_to_us(t * 1000) / n.max(1);
+    let (e, m, c, g) = (ns(d.engine, d.steps), ns(d.dma, d.steps), ns(d.copy, d.steps), ns(d.cpu, d.gaps));
+    let tot = (e + m + c + g).max(1);
+    let f = |x: u64| alloc::format!("{}.{} us/token ({}.{} %)", x / 1000, x / 100 % 10, x * 100 / tot, x * 1000 / tot % 10);
+    let _ = writeln!(o, "decode steps:         {}", d.steps);
+    let _ = writeln!(o, "engine wait:          {}", f(e));
+    let _ = writeln!(o, "logits DMA wait:      {}", f(m));
+    let _ = writeln!(o, "logits copy (CPU):    {}", f(c));
+    let _ = writeln!(o, "between steps (CPU):  {}, {} gaps, max {} us", f(g), d.gaps, smp::tsc_to_us(d.max_gap));
+    let _ = writeln!(o, "CPU share per token:  {}.{} %", (c + g) * 100 / tot, (c + g) * 1000 / tot % 10);
+    let r = 10_000_000_000 / tot; // tok/s x 10
+    let _ = writeln!(o, "decode rate:          {}.{} tok/s", r / 10, r % 10);
+    let avg = |x: u64| { let a = x * 100 / d.steps.max(1); alloc::format!("{}.{:02}", a / 100, a % 100) };
+    let _ = writeln!(o, "workers in hlt:       {} excluded + {} parked per step (of {} workers, gpu_threads {})", avg(d.excl),
+        avg(d.parked), smp::MAX_THREADS.load(core::sync::atomic::Ordering::Relaxed) - 1, smp::phase_threads(smp::GPU));
+}
+
 /// Tokens `t` at position `hist.len()` of the agent context, `hist` being the tokens before them; logits of the
 /// last one into `dst` when given. false = the engine failed: the switch is off, the caller goes on on the CPU.
 pub fn ctx_forward(hist: &[u32], t: &[u32], dst: Option<&mut [f32]>) -> bool {
     let (g, pos) = unsafe { (&mut *core::ptr::addr_of_mut!(GREC), hist.len()) };
     let mut gp = unsafe { GPOS };
+    let mut last = unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(DS_LAST), 0) }; // T173
     let injected = unsafe { FAIL_IN > 0 && { FAIL_IN -= 1; FAIL_IN == 0 } };
     let ok = !injected && (|| {
         // F18: the engine position too: /gen, the bench and the boot check move it without going through here
@@ -411,6 +449,7 @@ pub fn ctx_forward(hist: &[u32], t: &[u32], dst: Option<&mut [f32]>) -> bool {
             gp = 0;
         }
         if gp < pos {
+            last = 0; // T173: a catch-up prefill is not decode-loop work
             let t0 = smp::rdtsc();
             op(24, hist[gp..].as_ptr() as u64, (pos - gp) as u64)?;
             klog!(b'I', "gpu: agent context {} {} tokens ({}..{}) in {} ms", if gp == 0 { "re-prefill" } else { "catch-up" },
@@ -421,8 +460,26 @@ pub fn ctx_forward(hist: &[u32], t: &[u32], dst: Option<&mut [f32]>) -> bool {
         unsafe { GPOS = 0 }; // until this step is complete
         match dst {
             Some(d) if t.len() == 1 => {
+                let t0 = smp::rdtsc();
                 op(40, t[0] as u64, 0)?;
+                let t1 = smp::rdtsc();
                 fetch_logits(d).then_some(())?;
+                let t2 = smp::rdtsc();
+                unsafe {
+                    let s = &mut *core::ptr::addr_of_mut!(DS);
+                    s.steps += 1;
+                    s.engine += t1 - t0;
+                    s.dma += DMA_TSC;
+                    s.copy += t2 - t1 - DMA_TSC;
+                    s.excl += smp::excl_asleep() as u64;
+                    s.parked += smp::parked() as u64;
+                    if last != 0 {
+                        s.gaps += 1;
+                        s.cpu += t0 - last;
+                        s.max_gap = s.max_gap.max(t0 - last);
+                    }
+                    DS_LAST = t2;
+                }
             }
             Some(d) => {
                 op(24, t.as_ptr() as u64, t.len() as u64)?;
@@ -628,6 +685,7 @@ pub fn agent_check() {
         for mode in 0..3 {
             set_active(mode > 0);
             crate::agent::reset();
+            decode_stats_reset(); // T173
             for (k, q) in conv.iter().enumerate() {
                 if mode == 2 && k == conv.len() - 1 {
                     unsafe { FAIL_IN = 8 }; // the 8th engine step of this turn fails
@@ -636,6 +694,13 @@ pub fn agent_check() {
                 let t0 = smp::rdtsc();
                 crate::agent::ask(q);
                 times[mode].push(smp::tsc_to_us(smp::rdtsc() - t0));
+            }
+            if mode == 1 {
+                let mut o = String::new();
+                decode_stats(&mut o);
+                for l in o.lines() {
+                    klog!(b'I', "gpu: agent check decode stats: {}", l);
+                }
             }
             if mode == 2 {
                 fell_back = unsafe { FAIL_IN } == 0 && !active();

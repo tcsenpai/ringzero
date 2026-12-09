@@ -665,7 +665,8 @@ Memory index, from the shell:
 engine: upstream llm.asm's bare-metal driver boots GSP-RM 610.43.02 from the `gsp.bin` module and its Qwen3.5 GPU
 engine runs the `model.gguf` module. Test builds only: the firmware, NVIDIA's booter blobs and the GGUF stay
 build-local and never go into a release. Kernel command line (`GPU_CMDLINE=`): `gpu=off`, `gpu=probe`,
-`gpu.poweroff`. Files: `/proc/driver/nvidia/information`, `/proc/driver/nvidia/log` (driver output), and
+`gpu.poweroff`. Files: `/proc/driver/nvidia/information`, `/proc/driver/nvidia/log` (driver output),
+`/proc/driver/nvidia/decode_stats` (where a GPU decode step's time goes: engine, logits, CPU loop), and
 `/sys/module/nvidia/parameters/enable` (`echo Y > ...` runs single-turn generation, `/gen` and the bench, on the
 GPU; the agent stays on the CPU engine). The boot check compares the two engines (prefill logits cosine, 16 greedy
 tokens on five prompts) and prints the GPU decode speed. Without a card or without the firmware module the kernel

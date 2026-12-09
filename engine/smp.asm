@@ -115,6 +115,7 @@ global tp_park_enable
 global tp_park_tsc
 global tp_wakeups
 global tp_excl_park
+global tp_n_excl
 global tp_done_arr
 
 ; ----------------------------------------------------------------------------
@@ -149,9 +150,11 @@ ap_limine_entry:
     jb      .active
     cmp     dword [rel tp_excl_park], 0
     je      .active
+    lock inc dword [rel tp_n_excl]      ; T173: excluded workers asleep now (read by the GPU decode stats)
     sti
     hlt
     cli
+    lock dec dword [rel tp_n_excl]
     jmp     .worker_wait
 .active:
     rdtsc
@@ -161,6 +164,10 @@ ap_limine_entry:
     mov     rbx, rax                    ; rbx = park deadline (TSC)
 .spin:
     call    .resync_check
+    ; F23: excluded while spinning (the BSP lowered tp_n_threads, e.g. for a GPU turn, which runs no job that
+    ; would send this worker through .job_done): go sleep now instead of spinning until the next job
+    cmp     r12, [rel tp_n_threads]
+    jae     .worker_wait
     mov     eax, [rel tp_gen]
     cmp     eax, r13d
     jne     .got_job
@@ -581,6 +588,7 @@ tp_next:           resq 1               ; next unclaimed row / head (own cache l
 
 alignb 64
 tp_n_parked:       resd 1               ; own line: written by parking workers
+tp_n_excl:         resd 1               ; T173: excluded workers in hlt (same line: both are sleep counters)
 alignb 64
 tp_park_enable:    resd 1               ; read-mostly (Rust writes between requests)
 tp_n_online:       resd 1
