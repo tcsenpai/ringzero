@@ -1,0 +1,10 @@
+[package]
+name = "gspanel"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "T76b: a WASI client of the GraphicServer, draws a panel through /dev/gs (build: tools/wasm_apps.sh)"
+
+[profile.release]
+opt-level = "s"
+strip = true

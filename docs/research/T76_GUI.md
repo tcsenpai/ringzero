@@ -100,4 +100,109 @@ GUI on), the framebuffer console draws through the same code as before. Turning 
 `read-only file system`.
 
 Known limits: the line typed at the prompt stays in the tab it was typed in when it moves to another tab (it is
-copied over, so it shows twice across tabs); F1 to F3 need the PS/2 keyboard (the serial console has no tab switch).
+copied over, so it shows twice across tabs; fixed in T76b); F1 to F3 need the PS/2 keyboard (the serial console has no
+tab switch).
+
+## Results (T76b)
+
+Implementation: the client command stream in `kernel/src/gs.rs` (`parse`, `write_to`, `info`), `/dev/gs` in
+`kernel/src/devfs.rs`, `fs.rs` (`!write`, the agent's write_file and cat) and `wasm.rs` (`Fd::Gs`: whole lines go
+to the server, the rest of a line waits for its `\n` or the close), the native panels (`left`, `events`, `net`,
+`files`), the WASI runner (`gs::idle`, `wasm::panel_run`) and its program `tools/wasm/gspanel` (`/bin/gspanel`,
+built by `tools/wasm_apps.sh`).
+
+Command stream, `/dev/gs/{left,events,net,files}` (reading the file gives the panel's size, owner and this format):
+
+| Command | Draws |
+|---|---|
+| `text COL ROW RRGGBB TEXT`, `bold ...` | text from a cell, clipped at the panel's right edge (trailing spaces kept: a padded row overwrites the old one) |
+| `rect SLOT X Y W H RRGGBB` | a filled rectangle |
+| `bar SLOT X Y W H NUM DEN RRGGBB` | a gauge filled NUM/DEN of its width |
+| `spark SLOT X Y W H RRGGBB TOP V,V,...` | a sparkline, one column per value, scaled to TOP (0: the largest value), at most 1024 values |
+| `line SLOT X0 Y0 X1 Y1 RRGGBB` | a line |
+| `del SLOT`, `clear [ROW]` | remove a primitive; blank the panel (or one row) |
+| `release` | give the panel back to the kernel |
+
+Numbers are 0 to 65535 (pixels inside the panel for primitives, cells for text), slots 0 to 31, a write at most
+16 KiB and 512 commands; `#` starts a comment. The whole write is parsed first: a malformed line (unknown command,
+wrong argument count, number out of range, bad color, not UTF-8) fails the write with `invalid argument: ...`
+(EINVAL for programs) and changes nothing; `/proc/gs` keeps the count and the last refused line with its number.
+The frame clips every primitive to the panel's damaged cells, so a client never draws outside its panel. The first
+good write takes the panel from the kernel (its native updates stop) until `release`.
+
+Panels: system (clock, uptime, per-CPU load: one sparkline per CPU, the share of each second it was a thread of a
+running generation, `smp::GEN` and `smp::threads()` sampled at 10 Hz, computing or spinning between jobs; RAM used
+of total as a bar; decode tok/s sparkline; kernel heap bar), events (switch, fired, rate-limited, filtered and
+refused counts, the last lines of `/proc/agentd/events`, newest first), network (link state, address, gateway, rx
+and tx bytes per second as sparklines from the virtio-net counters, totals) and files (the directory the shell or
+the agent last worked in, directories first, with sizes). ringzero has no `cd`, so "the current directory" is the
+directory of the last `ls`, or of the last file read, written, made or removed, by the shell or by the agent's
+tools; `/proc/gs` shows it as `files:`.
+
+WASI or native, per panel. A client run costs a fresh wasmi engine, the module read from the disk and the
+instantiation every time (ringzero has no resident processes), so it is measured against the native code
+(`/proc/gs` keeps both; QEMU/KVM, 8 vCPUs, 1280x800):
+
+| Panel | Native update | `/bin/gspanel` run (82 KiB module) | Drawn by |
+|---|---|---|---|
+| system | 12 to 23 us | (no file holds the per-CPU load) | native |
+| network | 5 to 9 us | not built | native |
+| events | 11 to 13 us | 2.7 to 4.6 ms | WASI |
+| files | 10 to 16 us | 2.8 to 6.1 ms (`/`, `/src`), 11.7 to 17.9 ms (`/proc`: sizes generate the files) | WASI |
+| a client write (parse and apply, 60 to 90 commands) | | 5 to 17 us | |
+
+A WASI update is about 250 times the native one. System and network change during a generation (load, tok/s,
+traffic), where the runner cannot run: the boot CPU is the engine's thread 0, and the single wasm slot may be in use
+by the agent's `run_wasm`. So they stay native, once a second from the frame tick, 5 to 23 us each. Events and files
+change only with commands and turns, so `/bin/gspanel` draws them: the kernel runs it once a second at the idle
+prompt (`shell::readline`, nothing typed; 200 ms budget, output dropped, no log line), about 6 to 8 ms a second for
+both, 0.6 to 0.8 % of an idle boot CPU, nothing during a generation (they catch up at the next prompt). A missing
+`/bin/gspanel.wasm` (logged once) or three failed runs in a row (non-zero exit, trap, budget; the reason in `/proc/gs`)
+put the panel back on its native code. A client that misbehaves cannot stop the kernel: every write is validated
+before it draws, a run has its fuel and time budget, a panel a client took stays its own until `release` (the other
+panels go on), and the runner's own panels fall back to native code on failures.
+
+Measured on the 2B q8 ISO, QEMU/KVM, 8 vCPUs, BIOS, 1280x800, a FAT32 data disk with `/bin/gspanel.wasm` and a
+virtio-net NIC on both ISOs (`DISK=... NET=1 tools/boottest.py`):
+
+| Measure | Result |
+|---|---|
+| Server CPU share during a chat turn, all panels live (146 tokens, 3.9 s) | 10.7 ms of 4571 ms between two reads of `/proc/gs`: 0.23 %, one runner pass at the prompt included (T76a: 0.06 %, before the WASI runner) |
+| Server CPU share at the idle prompt and during `/bench` x5 | 0.54 % of 17.5 s, mostly the runner (2 gspanel runs a second at the prompt) |
+| Decode tok/s, CPU engine, `/bench` x5, GUI off, three boots | medians 38.46, 39.03, 39.90; all 15 runs: median 39.07 |
+| Decode tok/s, CPU engine, `/bench` x5, GUI on, three boots | medians 40.44, 39.28, 39.75; all 15 runs: median 39.58 (+1.3 %, within 2 %) |
+| GPU engine | the GPU build (`cargo build --features gpu`, the T76a `cmdline_has` move) compiles; not run on the GPU |
+
+The console's own output gets cheaper with the GUI on (the bench's `output` time 4 to 7 ms instead of 16 to 19 ms:
+damaged cells instead of the raw console's scrolls); the rest of the spread between boots is the host.
+
+GUI off (the default ISO): SELFTEST PASS, `/prefill` kv+deltanet fnv `0x59a85b34408e94fc` (unchanged; the same with
+the GUI on). The boot self test covers the stream parser (the documented forms pass, ten malformed ones fail), a
+write to an unknown panel, and the prompt mark across a scroll (`gs::selftest`).
+
+Checked by hand in QEMU (logs of `tools/boottest.py`): `!cat /dev/gs/events` prints size, owner and format;
+`!ls /dev/gs` lists the four panels; `!run gspanel events` takes the panel (`panel events: client` in `/proc/gs`) and
+`!run gspanel release events` gives it back to the runner; `!write /dev/gs/net blit 0 0`,
+`rect 0 0 0 99999 1 FF0000`, `rect 40 0 0 1 1 FF0000` (slot), a write whose second line is bad and a sparkline with
+an empty value are all refused with the line number in `/proc/gs`, nothing drawn; `!write` to a panel with the GUI
+off gives `no such device`; a boot without the disk logs `no /bin/gspanel.wasm` and the kernel draws events and
+files; turning the GUI off and on again keeps working. The T76a double line is gone: the shell marks where its
+prompt starts (`gs::mark`), and when the line moves to another tab the prompt and the line are erased from the old
+tab before they are written into the new one (`Surface::erase_from`, scroll-safe); "what is 2+2?", `!uptime`, then a
+question leaves no `!uptime` line in the agent tab.
+
+Screenshot (all panels filled, events with two timer events, network after `!curl` and `!ping`, files following the
+agent's `ls`): kept out of the repository, taken with the QEMU monitor's `screendump` by `tools/boottest.py`.
+
+Notes for T76c (mouse, focus, clicks):
+
+- Panel geometry is in `Gs::s[i]` (`x`, `y` in pixels, `cols`, `rows` in 7 x 16 cells at the console font); the tab
+  bar is `s[TABS]`, its labels start at column 1, each `name.len() + 3` wide (`Gs::tabs`); `show(t)` switches the view.
+- The file strip's entries are in `DIR` (gs.rs) in the order both drawers use (directories first, case-insensitive),
+  laid out in columns of 26 cells from row 2, top to bottom; `worked_in(dir, true)` moves the strip (a click on a
+  directory), and the WASI runner follows within a second.
+- Ownership: `Own::{Kernel, Wasi, Client}` per side panel; a click target in a client-owned panel belongs to the
+  client, so T76c either routes clicks to it (an input file next to `/dev/gs/<panel>`) or keeps clicks for the
+  kernel's panels only.
+- Input: F1 to F3 arrive as `kbd::F1..` private-use chars in `shell::poll_input`; PS/2 aux bytes are still dropped
+  in `kbd.rs`. The runner only runs in `shell::readline` with nothing typed, so mouse polling must not wait on it.

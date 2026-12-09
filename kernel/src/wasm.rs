@@ -158,6 +158,7 @@ enum Fd {
     Dev(u8, u64),   // T55: /dev/null (b'n'), zero, urandom and random (b'r'), vda (b'v'): kind, read position
     Power,          // T55: /sys/power/state opened for writing
     Sock(alloc::boxed::Box<dyn crate::http::Conn>), // E8: /dev/tcp/HOST/PORT, /dev/tls/HOST/PORT (bash's convention)
+    Gs(usize, Vec<u8>), // T76b: /dev/gs/<panel> opened for writing: the panel, a command line not ended yet
 }
 
 struct Host {
@@ -526,6 +527,18 @@ fn fd_write(c: &mut C, fd: i32, iov: u32, n: u32, nw: u32, off: Option<u64>) -> 
             c.write_all(&data).map_err(|_| IO)?;
             None
         }
+        Fd::Gs(p, buf) => {
+            // whole lines go to the server (a program may write a line in pieces); the rest waits for a '\n' or close
+            buf.extend_from_slice(&data);
+            if let Some(k) = buf.iter().rposition(|&b| b == b'\n') {
+                let lines: Vec<u8> = buf.drain(..=k).collect();
+                crate::gs::write_to(*p, &lines).map_err(errno)?;
+            } else if buf.len() > 16 << 10 {
+                buf.clear();
+                return Err(INVAL);
+            }
+            None
+        }
         Fd::Power => {
             // T55: a program the agent runs asks first, like the poweroff tool; a shell run is the human
             if !tty && !shell::confirm("\n[agent] a program wants to HIBERNATE and power off the machine (disk to /sys/power/state). Proceed?") {
@@ -589,7 +602,7 @@ fn fd_read(c: &mut C, fd: i32, iov: u32, n: u32, nr: u32, off: Option<u64>) -> R
             })
         }
         Ok(Fd::Dir(..)) => Err(ISDIR),
-        Ok(Fd::Con | Fd::Power) => Err(BADF),
+        Ok(Fd::Con | Fd::Power | Fd::Gs(..)) => Err(BADF),
         Ok(Fd::Sock(c)) => {
             let mut buf = vec![0u8; want.min(64 << 10)];
             match c.read(&mut buf) {
@@ -662,6 +675,7 @@ fn fd_fdstat_get(c: &mut C, fd: i32, p: u32) -> R {
         Fd::File(f) => (4, f.append as u8, RIGHTS),
         Fd::Dev(k, _) => (if *k == b'v' { 1 } else { 2 }, 0, RIGHTS),
         Fd::Power => (4, 0, RIGHTS),
+        Fd::Gs(..) => (2, 0, RIGHTS & !(SEEK | TELL)),
         Fd::Sock(_) => (6, 0, RIGHTS & !(SEEK | TELL)), // socket stream
     };
     let mut b = [0u8; 24];
@@ -678,6 +692,7 @@ fn fd_filestat_get(c: &mut C, fd: i32, p: u32) -> R {
         Fd::Null | Fd::Con | Fd::Tty(_) => filestat(m, p, 2, 0, 0),
         Fd::Dev(k, _) => filestat(m, p, if *k == b'v' { 1 } else { 2 }, if *k == b'v' { crate::blk::size().unwrap_or(0) } else { 0 }, 0),
         Fd::Power => filestat(m, p, 4, 5, 0),
+        Fd::Gs(..) => filestat(m, p, 2, 0, 0),
         Fd::Sock(_) => filestat(m, p, 6, 0, 0),
         Fd::Dir(path, _) | Fd::File(OpenFile { path, .. }) => {
             let path = path.clone();
@@ -767,8 +782,9 @@ fn path_open(c: &mut C, dirfd: i32, pp: u32, pl: u32, oflags: i32, rights: u64, 
     let write = rights & FD_WRITE != 0 || trunc || append;
     let rel = fs::check(&path).map_err(|_| INVAL)?;
     let dev = match fs::mount_of(rel) {
-        (fs::Mount::Dev, r) if !r.is_empty() && (r != "fb0" || write) => Some(match r {
+        (fs::Mount::Dev, r) if !r.is_empty() && !(r == "gs" || (!write && (r == "fb0" || r.starts_with("gs/")))) => Some(match r {
             "fb0" => return Err(ROFS), // T76a: info as text (read like a file), no raw pixels
+            _ if r.starts_with("gs/") => Fd::Gs(crate::gs::panel(&r[3..]).ok_or(NOENT)?, Vec::new()), // T76b
             // M8: the terminal, raw (editors open it: kibi); only a shell run has one. T55: /dev/console is the same
             "tty" | "console" if h.tty => Fd::Tty(true),
             "tty" | "console" => return Err(NOENT),
@@ -974,7 +990,10 @@ fn link(l: &mut Linker<Host>, module: &Module) -> Result<(), Error> {
     l.func_wrap(W, "fd_seek", |mut c: C, fd: i32, off: i64, wh: i32, p: u32| ret(fd_seek(&mut c, fd, off, wh, p)))?;
     l.func_wrap(W, "fd_tell", |mut c: C, fd: i32, p: u32| ret(fd_seek(&mut c, fd, 0, 1, p)))?;
     l.func_wrap(W, "fd_close", |mut c: C, fd: i32| {
-        ret(c.data_mut().fd(fd).map(|_| ()).map(|_| c.data_mut().fds[fd as usize] = None))
+        ret(c.data_mut().fd(fd).map(|_| ()).and_then(|_| match c.data_mut().fds[fd as usize].take() {
+            Some(Fd::Gs(p, rest)) if !rest.is_empty() => crate::gs::write_to(p, &rest).map_err(errno), // T76b: the last line
+            _ => Ok(()),
+        }))
     })?;
     l.func_wrap(W, "fd_renumber", |mut c: C, from: i32, to: i32| {
         let h = c.data_mut();
@@ -1276,6 +1295,23 @@ fn go(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> R
     }
     crate::log::record(b'I', l.as_str());
     r
+}
+
+/// T76b: the GraphicServer's runner (gs::idle, at the idle prompt): `/bin/gspanel PANEL`, output captured and dropped,
+/// 200 ms budget, no log line (it runs every second); Err with the reason unless it exits 0.
+pub fn panel_run(panel: &str) -> Result<(), String> {
+    let words = [String::from("/bin/gspanel.wasm"), String::from(panel)];
+    let mut r = Err(String::new());
+    crate::upy::on_stack(&mut || r = run(&words, None, 200, true));
+    unsafe { CAPTURE = false };
+    match r? {
+        Run { code: Some(0), .. } => Ok(()),
+        x => {
+            let mut o = SBuf::<200>::new();
+            x.status(&mut o, 200);
+            Err(String::from(o.as_str()))
+        }
+    }
 }
 
 /// `!wasm PATH|NAME [ARGS...] [< FILE]` (and `!run`): output straight to the console.

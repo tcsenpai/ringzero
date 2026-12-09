@@ -465,6 +465,13 @@ pub fn sys_eth0(key: &str) -> Option<alloc::string::String> {
     })
 }
 
+/// T76b, the GUI's network panel: Some(None) without a NIC, else the lease and the byte counters (rx, tx). None while
+/// the stack is in use: the GUI never waits on it (try_lock).
+pub fn panel() -> Option<Option<(Option<Lease>, u64, u64)>> {
+    let g = NET.try_lock()?;
+    Some(g.as_ref().map(|n| (n.lease, n.stats().rx_bytes, n.stats().tx_bytes)))
+}
+
 /// The files under /sys/class/net/eth0 (empty without a NIC).
 pub const SYS_KEYS: [&str; 8] = ["address", "operstate", "mtu", "device", "statistics/rx_bytes", "statistics/rx_packets",
     "statistics/tx_bytes", "statistics/tx_packets"];

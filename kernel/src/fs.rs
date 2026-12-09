@@ -159,6 +159,7 @@ pub fn virt_read(path: &str) -> Result<Vec<u8>, &'static str> {
         Some(_) if m == Mount::Dev => match r {
             "null" => Ok(Vec::new()),
             "fb0" => Ok(crate::gs::fb0()), // T76a: framebuffer info as text
+            _ if r.starts_with("gs/") => crate::gs::info(&r[3..]).ok_or("not found"), // T76b: a panel's size and format
             _ => Err(DEVICE),
         },
         Some(_) => v_read(m, r).ok_or("not found"),
@@ -254,6 +255,7 @@ pub fn write(path: &str, data: &[u8]) -> Result<(), &'static str> {
         (Mount::Sys, r) if crate::sysfs::phase_param(r).is_some() => return crate::sysfs::phase_write(crate::sysfs::phase_param(r).unwrap(), data),
         #[cfg(feature = "gpu")]
         (Mount::Sys, r) if r == crate::sysfs::GPU_ENABLE => return crate::gpu::param_write(data),
+        (Mount::Dev, r) if r.starts_with("gs/") => return crate::gs::write(&r[3..], data), // T76b: a panel's commands
         (Mount::Dev, r) if crate::devfs::writable(r) => {
             if crate::devfs::is_console(r) {
                 crate::console::write_bytes(data);

@@ -216,6 +216,7 @@ fn erase(buf: &[u8]) {
 
 /// The prompt in its role color (T46).
 fn show_prompt(prompt: &str) {
+    crate::gs::mark(); // T76b: where the prompt starts, if the line moves to another GUI tab
     print!("\n{}{}{}", console::sgr(console::PROMPT), prompt, console::sgr(console::RESET));
 }
 
@@ -307,6 +308,9 @@ pub fn readline(buf: &mut [u8], prompt: Option<&str>) -> usize {
                 if let (Some(p), 1) = (prompt, n) {
                     suggest(p, &buf[..1]);
                 }
+            }
+            if prompt.is_some() && n == 0 {
+                crate::gs::idle(); // T76b: the WASI panel programs, once a second
             }
             // at the shell prompt only (not in a y/N question): one slice of agentd's idle work, ended by any input
             if prompt.is_some() && n == 0 && crate::event::poll() {
@@ -853,6 +857,13 @@ fn fs_cmd(name: &str, arg: &str) {
                 fs::sync()?;
                 println!("[fs] synced");
             }
+        }
+        // T76b: the GUI's file strip follows the directory worked in (ls DIR, or a file's directory)
+        match name {
+            "ls" => crate::gs::worked_in(if arg.is_empty() { "/" } else { arg }, true),
+            "write" => crate::gs::worked_in(arg.split(' ').next().unwrap_or(arg), false),
+            "cat" | "mkdir" | "rm" => crate::gs::worked_in(arg.rsplit(' ').next().unwrap_or(arg), false),
+            _ => {}
         }
         Ok(())
     })();

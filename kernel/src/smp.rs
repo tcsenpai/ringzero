@@ -193,8 +193,13 @@ fn set_park(enable: bool, us: u64) {
     }
 }
 
+/// T76b: a generation is running (park_phase): its threads 0..threads() are busy, computing or spinning between
+/// jobs. The GUI's per-core load samples this.
+pub static GEN: AtomicBool = AtomicBool::new(false);
+
 /// Policy at the start (busy = true) and end (busy = false) of a generation.
 pub fn park_phase(busy: bool) {
+    GEN.store(busy, Relaxed);
     match unsafe { PARK } {
         Park::Off => set_park(false, 1000),
         Park::Idle => set_park(!busy, 1000),

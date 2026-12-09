@@ -49,11 +49,11 @@ pub struct Cell {
 }
 
 /// Drawing primitives, in pixels inside the surface. Bar fills num/den of its width; Spark scales its samples to
-/// the largest one, one column per sample, newest on the right.
+/// `top` (0: the largest sample), one column per sample, newest on the right.
 pub enum Prim {
     Rect { x: usize, y: usize, w: usize, h: usize, c: u32 },
     Bar { x: usize, y: usize, w: usize, h: usize, num: u32, den: u32, c: u32 },
-    Spark { x: usize, y: usize, w: usize, h: usize, v: Vec<u32>, c: u32 },
+    Spark { x: usize, y: usize, w: usize, h: usize, v: Vec<u32>, top: u32, c: u32 },
     Line { x0: usize, y0: usize, x1: usize, y1: usize, c: u32 },
 }
 
@@ -79,12 +79,14 @@ pub struct Surface {
     cy: usize,
     prims: Vec<Option<Prim>>,
     dmg: Option<(usize, usize, usize, usize)>,
+    /// rows scrolled so far (T76b: a mark survives scrolling)
+    scrolls: usize,
 }
 
 impl Surface {
     fn new(x: usize, y: usize, cols: usize, rows: usize) -> Self {
         let blank = Cell { ch: ' ', fg: FG, bg: BG, bold: false };
-        Surface { x, y, cols, rows, bg: BG, cells: vec![blank; cols * rows], cx: 0, cy: 0, prims: Vec::new(), dmg: None }
+        Surface { x, y, cols, rows, bg: BG, cells: vec![blank; cols * rows], cx: 0, cy: 0, prims: Vec::new(), dmg: None, scrolls: 0 }
     }
 
     fn blank(&self) -> Cell {
@@ -172,6 +174,7 @@ impl Surface {
         if self.rows == 0 {
             return;
         }
+        self.scrolls += 1;
         self.cells.rotate_left(self.cols);
         let b = self.blank();
         let n = self.cells.len();
@@ -185,6 +188,19 @@ impl Surface {
             let (b, x, y) = (self.blank(), self.cx, self.cy);
             self.set(x, y, b);
         }
+    }
+
+    /// T76b: blank from (col, row) (taken when `scrolls` was the scroll count) to the cursor row, cursor back there.
+    fn erase_from(&mut self, col: usize, row: usize, scrolls: usize) {
+        let up = self.scrolls - scrolls;
+        let (col, row) = if up > row { (0, 0) } else { (col, row - up) };
+        let end = ((self.cy + 1) * self.cols).min(self.cells.len());
+        let b = self.blank();
+        for i in (row * self.cols + col).min(end)..end {
+            self.cells[i] = b;
+        }
+        self.damage(0, row, self.cols, self.cy + 1);
+        (self.cx, self.cy) = (col, row);
     }
 
     /// A whole line of text (wraps), then a newline.
@@ -217,6 +233,31 @@ struct Gs {
     t0: (u64, u64),
     /// the samples the sparkline shows now
     spark: Vec<u32>,
+    /// T76b: who draws each side panel; the WASI runner's update time and failures in a row; /bin/gspanel found
+    own: [Own; 4],
+    wasi_us: [(u64, u64); 4],
+    fails: [u8; 4],
+    wasi_ok: Option<bool>,
+    /// native update cost per panel: last and max microseconds
+    upd: [(u64, u64); 4],
+    /// per CPU: busy TSC ticks in the current second, busy % of the last seconds
+    busy: Vec<u64>,
+    load: Vec<Vec<u32>>,
+    last_sec: u64,
+    /// network: the byte counters at the last second, rx and tx bytes per second
+    net0: Option<(u64, u64)>,
+    rx: Vec<u32>,
+    tx: Vec<u32>,
+    /// what the events and files panels show: (log lines, counts, on), the listing generation
+    ev: Option<(usize, [u64; 4], bool)>,
+    dir: u64,
+    /// client stream: commands applied, writes refused, the last refusal, the last and max write cost in us
+    cmds: u64,
+    refused: u64,
+    why: String,
+    cl_us: (u64, u64),
+    /// where the shell's last prompt started: (tab, col, row, scrolls)
+    mark: (usize, usize, usize, usize),
 }
 
 unsafe impl Send for Gs {}
@@ -255,11 +296,11 @@ fn draw_prim(fb: &Fb, clip: (usize, usize, usize, usize), ox: usize, oy: usize, 
             fill_clip(fb, clip, ox + x, oy + y, k, h, c);
             fill_clip(fb, clip, ox + x + k, oy + y, w - k, h, 0x26262A);
         }
-        Prim::Spark { x, y, w, h, ref v, c } => {
-            let top = v.iter().copied().max().unwrap_or(0).max(1) as u64;
+        Prim::Spark { x, y, w, h, ref v, top, c } => {
+            let top = if top > 0 { top } else { v.iter().copied().max().unwrap_or(0).max(1) } as u64;
             let n = v.len().min(w);
             for (i, &s) in v[v.len() - n..].iter().enumerate() {
-                let bh = ((s as u64 * h as u64 / top) as usize).max(1);
+                let bh = ((s.min(top as u32) as u64 * h as u64 / top) as usize).max(1);
                 fill_clip(fb, clip, ox + x + w - n + i, oy + y + h - bh, 1, bh, c);
             }
         }
@@ -366,40 +407,335 @@ impl Gs {
         }
     }
 
-    /// The native left panel (T76a): clock, uptime, decode tok/s and its sparkline.
+    /// Every 1/10 s: sample which CPUs a generation keeps busy. Every second: the native panels (the ones no client
+    /// took), each timed for /proc/gs.
     fn gauges(&mut self, now: u64) {
+        let dt = if self.last_gauge == 0 { 0 } else { now - self.last_gauge };
         self.last_gauge = now;
+        if smp::GEN.load(Relaxed) {
+            self.busy.iter_mut().take(smp::threads() as usize).for_each(|b| *b += dt);
+        }
+        let hz = smp::TSC_HZ.load(Relaxed).max(1);
+        let win = now - self.last_sec;
+        let sec = self.last_sec == 0 || win >= hz;
+        if sec {
+            for (b, l) in self.busy.iter_mut().zip(self.load.iter_mut()) {
+                push(l, if self.last_sec == 0 { 0 } else { (*b * 100 / win.max(1)).min(100) as u32 }, 64);
+                *b = 0;
+            }
+            self.last_sec = now;
+        }
+        for p in [LEFT, EVENTS, NET, FILES] {
+            if self.own[p] != Own::Kernel || self.s[p].cols == 0 || !(sec || p == FILES) {
+                continue;
+            }
+            let t = smp::rdtsc();
+            let drew = match p {
+                LEFT => self.left(now),
+                EVENTS => self.events(),
+                NET => self.net(win, hz),
+                _ => self.files(),
+            };
+            if drew {
+                let us = smp::tsc_to_us(smp::rdtsc() - t);
+                self.upd[p] = (us, self.upd[p].1.max(us));
+            }
+        }
+    }
+
+    /// The system panel: clock, uptime, per-CPU load sparklines, RAM bar, decode tok/s sparkline, kernel heap bar.
+    fn left(&mut self, now: u64) -> bool {
+        let cw = console::cell_w();
         let up = crate::log::ms_since_boot() / 1000;
         let t = self.t0.0 + smp::tsc_to_us(now - self.t0.1) / 1_000_000;
         let toks = TOKS.lock().clone();
         let s = &mut self.s[LEFT];
-        if s.cols == 0 {
-            return;
-        }
+        let w = (s.cols - 2) * cw;
         let d = crate::agentd::date(t);
         s.text(1, 2, &format!("{} UTC", d.split(' ').next().unwrap_or("")), FG, false);
         s.text(1, 3, &format!("{}:{:02}", d.split(' ').nth(1).unwrap_or(""), t % 60), FG, true);
         s.text(1, 5, "uptime", GRAY, false);
         s.text(1, 6, &format!("{} h {:02} min {:02} s", up / 3600, up / 60 % 60, up % 60), FG, false);
-        s.text(1, 8, "decode tok/s", GRAY, false);
+        // shortcut: at most 16 CPUs (or what fits) get a row; a bigger machine shows its first ones
+        let k = self.load.len().min(16).min(s.rows.saturating_sub(24));
+        s.text(1, 8, &format!("cpu load, {} of {} cores", k, self.load.len()), GRAY, false);
+        for (i, l) in self.load.iter().take(k).enumerate() {
+            let r = 9 + i;
+            s.text(1, r, &format!("{:>2}", i), GRAY, false);
+            s.text(s.cols - 5, r, &format!("{:>3}%", l.last().copied().unwrap_or(0)), FG, false);
+            let sw = (s.cols - 10) * cw;
+            if !matches!(s.prims.get(10 + i), Some(Some(Prim::Spark { v, .. })) if v == l) {
+                s.prim(10 + i, Some(Prim::Spark { x: 4 * cw, y: r * LH + 2, w: sw, h: LH - 4, v: l.clone(), top: 100, c: ACCENT }));
+            }
+        }
+        let r = 10 + k;
+        let (total, usable) = (crate::sys::TOTAL.load(Relaxed) >> 20, crate::sys::USABLE.load(Relaxed) >> 20);
+        let used = total - usable.saturating_sub(crate::mem::used() >> 20);
+        s.text(1, r, "memory", GRAY, false);
+        s.text(1, r + 1, &format!("{} / {} MiB used  ", used, total), FG, false);
+        if !matches!(s.prims.get(3), Some(Some(Prim::Bar { num, .. })) if *num == used as u32) {
+            s.prim(3, Some(Prim::Bar { x: cw, y: (r + 2) * LH + 4, w, h: 8, num: used as u32, den: total.max(1) as u32, c: ACCENT }));
+        }
+        s.text(1, r + 4, "decode tok/s", GRAY, false);
         let last = toks.last().map_or(String::from("-"), |v| format!("{}.{:02}", v / 100, v % 100));
-        s.clear_row(1, 9);
-        s.text(1, 9, &last, FG, true);
-        if self.spark != toks || s.prims.is_empty() {
-            let w = (s.cols - 2) * console::cell_w();
-            s.prim(0, Some(Prim::Rect { x: console::cell_w(), y: 10 * LH + 4, w, h: 3 * LH - 4, c: 0x16161A }));
-            s.prim(1, Some(Prim::Spark { x: console::cell_w(), y: 10 * LH + 4, w, h: 3 * LH - 4, v: toks.clone(), c: ACCENT }));
+        s.clear_row(1, r + 5);
+        s.text(1, r + 5, &last, FG, true);
+        if self.spark != toks || s.prims.get(1).is_none_or(Option::is_none) {
+            s.prim(0, Some(Prim::Rect { x: cw, y: (r + 6) * LH + 4, w, h: 3 * LH - 4, c: 0x16161A }));
+            s.prim(1, Some(Prim::Spark { x: cw, y: (r + 6) * LH + 4, w, h: 3 * LH - 4, v: toks.clone(), top: 0, c: ACCENT }));
             self.spark = toks;
         }
-        let (used, free) = (crate::mem::heap_used() as u64, crate::mem::heap_free() as u64);
-        s.text(1, 14, "kernel heap", GRAY, false);
-        s.text(1, 15, &format!("{} KiB / {} MiB  ", used >> 10, (used + free) >> 20), FG, false);
-        let w = (s.cols - 2) * console::cell_w();
-        let bar = Prim::Bar { x: console::cell_w(), y: 16 * LH + 4, w, h: 8, num: (used >> 16) as u32, den: ((used + free) >> 16) as u32, c: ACCENT };
-        if !matches!(s.prims.get(2), Some(Some(Prim::Bar { num, .. })) if *num == (used >> 16) as u32) {
-            s.prim(2, Some(bar));
+        let (hu, hf) = (crate::mem::heap_used() as u64, crate::mem::heap_free() as u64);
+        s.text(1, r + 10, "kernel heap", GRAY, false);
+        s.text(1, r + 11, &format!("{} KiB / {} MiB  ", hu >> 10, (hu + hf) >> 20), FG, false);
+        if !matches!(s.prims.get(2), Some(Some(Prim::Bar { num, .. })) if *num == (hu >> 16) as u32) {
+            s.prim(2, Some(Prim::Bar { x: cw, y: (r + 12) * LH + 4, w, h: 8, num: (hu >> 16) as u32, den: ((hu + hf) >> 16) as u32, c: ACCENT }));
+        }
+        true
+    }
+
+    /// The events panel: switch, counts, the last lines of /proc/agentd/events (newest first), when they change.
+    fn events(&mut self) -> bool {
+        let s = &mut self.s[EVENTS];
+        let mut lines = Vec::new();
+        let (on, c, n) = crate::event::recent(s.rows.saturating_sub(7), |l| lines.push(String::from(l)));
+        if self.ev == Some((n, c, on)) {
+            return false;
+        }
+        self.ev = Some((n, c, on));
+        for r in 2..s.rows {
+            s.clear_row(0, r);
+        }
+        s.text(1, 2, if on { "events on" } else { "events off" }, if on { FG } else { GRAY }, true);
+        s.text(1, 3, &format!("fired {}  rate-limited {}", c[0], c[1]), FG, false);
+        s.text(1, 4, &format!("filtered {}  refused {}", c[2], c[3]), FG, false);
+        if lines.is_empty() {
+            s.text(1, 6, "no events yet", GRAY, false);
+        }
+        for (i, l) in lines.iter().enumerate() {
+            // "[   12.345] text" -> "12s text"
+            let (t, rest) = l.strip_prefix('[').and_then(|x| x.split_once(']')).unwrap_or(("", l));
+            let t = t.trim().split('.').next().unwrap_or("");
+            s.text(1, 6 + i, &format!("{}s{}", t, rest), FG, false);
+        }
+        true
+    }
+
+    /// The network panel: link, address, router, rx and tx bytes per second as sparklines.
+    fn net(&mut self, win: u64, hz: u64) -> bool {
+        let Some(n) = crate::net::panel() else { return false };
+        let cw = console::cell_w();
+        let s = &mut self.s[NET];
+        let Some((lease, rx, tx)) = n else {
+            s.text(1, 2, "no network device", GRAY, false);
+            return true;
+        };
+        let (prx, ptx) = self.net0.unwrap_or((rx, tx));
+        let per_s = |d: u64| (d * hz / win.max(1)).min(u32::MAX as u64) as u32;
+        push(&mut self.rx, per_s(rx - prx), 64);
+        push(&mut self.tx, per_s(tx - ptx), 64);
+        self.net0 = Some((rx, tx));
+        s.clear_row(1, 2);
+        s.text(1, 2, if lease.is_some() { "eth0 up" } else { "eth0 dormant (no DHCP lease)" }, FG, true);
+        s.clear_row(1, 3);
+        s.clear_row(1, 4);
+        if let Some(l) = lease {
+            s.text(1, 3, &format!("inet {}", l.addr), FG, false);
+            s.text(1, 4, &format!("gateway {}", l.router.map_or(String::from("none"), |r| format!("{}", r))), FG, false);
+        }
+        let w = (s.cols - 2) * cw;
+        for (k, (name, v, tot)) in [("rx", &self.rx, rx), ("tx", &self.tx, tx)].into_iter().enumerate() {
+            let r = 6 + 4 * k;
+            s.clear_row(1, r);
+            s.text(1, r, &format!("{} {}/s  total {}", name, bytes(*v.last().unwrap_or(&0) as u64), bytes(tot)), FG, false);
+            s.prim(4 + k, Some(Prim::Rect { x: cw, y: (r + 1) * LH + 2, w, h: 2 * LH - 4, c: 0x16161A }));
+            s.prim(6 + k, Some(Prim::Spark { x: cw, y: (r + 1) * LH + 2, w, h: 2 * LH - 4, v: v.clone(), top: 0, c: ACCENT }));
+        }
+        true
+    }
+
+    /// The file strip: the directory the shell or the agent last worked in, directories first, when it changes.
+    fn files(&mut self) -> bool {
+        let d = DIR.lock();
+        if d.3 == self.dir {
+            return false;
+        }
+        self.dir = d.3;
+        let s = &mut self.s[FILES];
+        s.clear_row(7, 0);
+        s.text(7, 0, &d.0, FG, true);
+        for r in 2..s.rows {
+            s.clear_row(0, r);
+        }
+        let (cw, rows) = (26, s.rows.saturating_sub(2));
+        let slots = (s.cols.saturating_sub(1) / cw).max(1) * rows;
+        match &d.2 {
+            Some(e) => s.text(1, 2, e, GRAY, false),
+            None if d.1.is_empty() => s.text(1, 2, "(empty directory)", GRAY, false),
+            None => {
+                for (i, (name, dir, size)) in d.1.iter().enumerate() {
+                    let (col, row) = (1 + i / rows * cw, 2 + i % rows);
+                    if i + 1 == slots && d.1.len() > slots {
+                        s.text(col, row, &format!("+{} more", d.1.len() - i), GRAY, false);
+                        break;
+                    }
+                    let n: String = name.chars().take(cw - 9).collect();
+                    if *dir {
+                        s.text(col, row, &format!("{}/", n), ACCENT, true);
+                    } else {
+                        s.text(col, row, &format!("{:<w$}{:>7}", n, bytes(*size), w = cw - 9), FG, false);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// A side panel back to its native content (enable, a client's `release`): blank, title, redrawn next second.
+    fn native(&mut self, p: usize) {
+        let cw = console::cell_w();
+        let s = &mut self.s[p];
+        s.clear();
+        s.text(1, 0, ["SYSTEM", "EVENTS", "NETWORK", "FILES"][p], ACCENT, true);
+        let x1 = (s.cols.max(2) - 1) * cw;
+        s.prim(9, Some(Prim::Line { x0: cw, y0: LH + 3, x1, y1: LH + 3, c: 0x3A3A3A }));
+        self.own[p] = if WASI_PANELS.contains(&p) && self.wasi_ok != Some(false) { Own::Wasi } else { Own::Kernel };
+        self.fails[p] = 0;
+        match p {
+            LEFT => self.spark.clear(),
+            EVENTS => self.ev = None,
+            FILES => self.dir = u64::MAX,
+            _ => {}
+        }
+        self.last_sec = 0; // next tick
+    }
+}
+
+/// Append v, keep the last n.
+fn push(l: &mut Vec<u32>, v: u32, n: usize) {
+    if l.len() == n {
+        l.remove(0);
+    }
+    l.push(v);
+}
+
+/// 1234567 -> "1.2M" (binary units, short for the panels)
+fn bytes(n: u64) -> String {
+    match n {
+        0..1024 => format!("{}B", n),
+        1024..1048576 => format!("{}.{}K", n >> 10, (n & 1023) * 10 >> 10),
+        1048576..1073741824 => format!("{}.{}M", n >> 20, (n >> 10 & 1023) * 10 >> 10),
+        _ => format!("{}.{}G", n >> 30, (n >> 20 & 1023) * 10 >> 10),
+    }
+}
+
+/// Who draws a side panel: the kernel's native code, the WASI runner (/bin/gspanel, at the idle prompt), or a client
+/// that wrote to /dev/gs/<panel> (until its `release`).
+#[derive(Clone, Copy, PartialEq)]
+enum Own {
+    Kernel,
+    Wasi,
+    Client,
+}
+
+impl Own {
+    fn name(self) -> &'static str {
+        match self {
+            Own::Kernel => "kernel",
+            Own::Wasi => "wasi (/bin/gspanel, the kernel runs it)",
+            Own::Client => "client (`release` gives it back)",
         }
     }
+}
+
+/// T76b: the panels a WASI program fills (events, files: they change with commands and turns, so a run a second at
+/// the idle prompt keeps them current). Left and net change during generations and stay native (docs/research/T76_GUI.md).
+const WASI_PANELS: [usize; 2] = [EVENTS, FILES];
+/// The runner's own writes do not make the panel a client's.
+static RUNNER: AtomicBool = AtomicBool::new(false);
+static LAST_RUN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// A WASI panel that fails this many runs in a row goes back to the native code.
+const FAILS: u8 = 3;
+
+/// At the idle shell prompt (shell::readline, nothing typed): once a second, run /bin/gspanel for each panel the
+/// WASI runner owns. A failing, slow (budget) or missing program puts the panel back on the native code.
+pub fn idle() {
+    let now = smp::rdtsc();
+    if !on() || now - LAST_RUN.load(Relaxed) < smp::TSC_HZ.load(Relaxed) {
+        return;
+    }
+    LAST_RUN.store(now, Relaxed);
+    let todo: Vec<usize> = match GS.lock().as_ref() {
+        Some(g) => WASI_PANELS.into_iter().filter(|&p| g.own[p] == Own::Wasi && g.s[p].cols > 0).collect(),
+        None => return,
+    };
+    if todo.is_empty() {
+        return;
+    }
+    let ok = GS.lock().as_ref().and_then(|g| g.wasi_ok);
+    let ok = ok.unwrap_or_else(|| {
+        let found = crate::fs::entry("/bin/gspanel.wasm").is_ok();
+        if !found {
+            // the log ring only: a console line here would land after the idle prompt
+            crate::log::record(b'I', "gs:   no /bin/gspanel.wasm: the events and files panels are drawn by the kernel");
+        }
+        found
+    });
+    for p in todo {
+        let t = smp::rdtsc();
+        let r = if ok {
+            RUNNER.store(true, Relaxed);
+            let r = crate::wasm::panel_run(PANELS[p]);
+            RUNNER.store(false, Relaxed);
+            r
+        } else {
+            Err(String::new())
+        };
+        let dt = smp::rdtsc() - t;
+        let us = smp::tsc_to_us(dt);
+        let mut l = GS.lock();
+        let Some(g) = l.as_mut() else { return };
+        g.cpu += dt; // the runner is server time too
+        g.wasi_ok = Some(ok);
+        if r.is_ok() {
+            g.fails[p] = 0;
+            g.wasi_us[p] = (us, g.wasi_us[p].1.max(us));
+            continue;
+        }
+        g.fails[p] += 1;
+        if !ok || g.fails[p] >= FAILS {
+            g.native(p);
+            g.own[p] = Own::Kernel;
+            if ok {
+                g.why = format!("gspanel {}: {} (the kernel draws the panel now)", PANELS[p], r.err().unwrap_or_default());
+            }
+        }
+    }
+}
+
+/// The file strip's directory: (path, entries sorted dirs first, the error if it could not be listed, generation).
+static DIR: Mutex<(String, Vec<(String, bool, u64)>, Option<&'static str>, u64)> = Mutex::new((String::new(), Vec::new(), None, 0));
+
+/// T76b: the shell or the agent worked in `path` (`ls` of a directory, or a file read, written or removed: its
+/// directory). ringzero has no cd, so this is the "current directory" the file strip follows. Lists it now, in the
+/// caller's context (a disk read never runs inside a frame).
+pub fn worked_in(path: &str, is_dir: bool) {
+    if on() && !path.starts_with("/dev/gs") {
+        list_dir(path, is_dir);
+    }
+}
+
+fn list_dir(path: &str, is_dir: bool) {
+    let Ok(p) = crate::fs::canon(path) else { return };
+    let d = if is_dir { p } else { String::from(p.rsplit_once('/').map_or("/", |(a, _)| if a.is_empty() { "/" } else { a })) };
+    let (mut v, e) = match crate::fs::list(&d) {
+        Ok(v) => (v, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    let mut g = DIR.lock();
+    let n = g.3 + 1;
+    *g = (d, v, e, n);
 }
 
 fn layout(fb: Fb) -> Gs {
@@ -433,19 +769,19 @@ fn layout(fb: Fb) -> Gs {
         rules.push((rx - g / 2, m, 1, top_h));
         rules.push((rx, m + er * LH + g / 2, rw, 1));
     }
-    for (i, title) in [(LEFT, "SYSTEM"), (EVENTS, "EVENTS"), (NET, "NETWORK"), (FILES, "FILES")] {
-        s[i].text(1, 0, title, ACCENT, true);
-        let x1 = (s[i].cols.max(2) - 1) * cw;
-        s[i].prim(9, Some(Prim::Line { x0: cw, y0: LH + 3, x1, y1: LH + 3, c: 0x3A3A3A }));
-        if i != LEFT {
-            s[i].text(1, 2, "(T76b)", GRAY, false);
-        }
-    }
     let now = smp::rdtsc();
-    Gs {
+    let cpus = smp::MAX_THREADS.load(Relaxed) as usize;
+    let mut g = Gs {
         fb, s, view: AGENT, wide, rules, full: true, last_frame: 0, last_gauge: 0, frames: 0, full_frames: 0, pixels: 0,
         last_us: 0, max_us: 0, cpu: 0, since: now, t0: (crate::sys::unix_time(), now), spark: Vec::new(),
+        own: [Own::Kernel; 4], wasi_us: [(0, 0); 4], fails: [0; 4], wasi_ok: None, upd: [(0, 0); 4], busy: vec![0; cpus], load: vec![Vec::new(); cpus], last_sec: 0, net0: None,
+        rx: Vec::new(), tx: Vec::new(), ev: None, dir: u64::MAX, cmds: 0, refused: 0, why: String::new(), cl_us: (0, 0),
+        mark: (usize::MAX, 0, 0, 0),
+    };
+    for p in [LEFT, EVENTS, NET, FILES] {
+        g.native(p);
     }
+    g
 }
 
 /// Turn the GUI on: the screen is redrawn from the surfaces, the log tab starts with the kernel log ring.
@@ -459,6 +795,7 @@ pub fn enable() -> Result<(), &'static str> {
     }
     let mut lines = Vec::new();
     crate::log::last(usize::MAX, |l| lines.push(String::from(l)));
+    list_dir("/", true); // the file strip starts at /
     let mut g = layout(fb);
     for l in &lines {
         g.s[LOG].line(l, FG);
@@ -545,18 +882,34 @@ pub fn follow() {
     }
 }
 
-/// The shell starts a line in tab t: route and view go there; the prompt and the line are copied over when the
-/// prompt was in another tab (the serial console has them once already).
+/// The shell is about to print its prompt (shell::show_prompt): remember where, in the route tab.
+pub fn mark() {
+    if let Some(g) = GS.lock().as_mut() {
+        let t = ROUTE.load(Relaxed);
+        let s = &g.s[t];
+        g.mark = (t, s.cx, s.cy, s.scrolls);
+    }
+}
+
+/// The shell starts a line in tab t: route and view go there. When the prompt was in another tab, the prompt and
+/// the line move: T76b takes them out of the old tab (from the mark on) and writes them into t, so the line shows
+/// once (the serial console has it once already).
 pub fn enter(t: usize, prompt: &str, line: &str) {
     if !on() {
         return;
     }
-    if route(t) != t {
-        with_route(|s| {
+    let old = route(t);
+    if old != t {
+        if let Some(g) = GS.lock().as_mut() {
+            let (mt, col, row, sc) = g.mark;
+            if mt == old {
+                g.s[old].erase_from(col, row, sc);
+            }
+            let s = &mut g.s[t];
             s.newline();
             prompt.chars().for_each(|ch| s.put(ch, PROMPT_FG, true));
             s.line(line, FG);
-        });
+        }
     }
     show(t);
 }
@@ -568,6 +921,182 @@ pub fn note_toks(v: u64) {
         t.remove(0);
     }
     t.push(v.min(u32::MAX as u64) as u32);
+}
+
+// ---- T76b: the client command stream, /dev/gs/<panel> ----
+
+/// The panels a client can draw on, by their /dev/gs name.
+pub const PANELS: [&str; 4] = ["left", "events", "net", "files"];
+/// Primitive slots a client can use (0..SLOTS), bytes per write, commands per write, values per sparkline.
+const SLOTS: usize = 32;
+const WRITE_MAX: usize = 16 << 10;
+const CMD_MAX: usize = 512;
+const SPARK_MAX: usize = 1024;
+
+const E_OFF: &str = "no such device: the GUI is off (/sys/module/ringzero/parameters/gui)";
+const E_BIG: &str = "invalid argument: a /dev/gs write takes at most 16 KiB and 512 commands";
+const E_UTF8: &str = "invalid argument: a /dev/gs command stream is UTF-8 text";
+const E_CMD: &str = "invalid argument: unknown /dev/gs command (text bold rect bar spark line del clear release)";
+const E_ARGS: &str = "invalid argument: wrong number of /dev/gs arguments (cat the panel file for the format)";
+const E_NUM: &str = "invalid argument: a /dev/gs number is out of range (0 to 65535, slots 0 to 31)";
+const E_COLOR: &str = "invalid argument: a /dev/gs color is 6 hex digits RRGGBB";
+
+enum Cmd {
+    Clear(Option<usize>),
+    Text(usize, usize, u32, bool, String),
+    Prim(usize, Option<Prim>),
+    Release,
+}
+
+fn num(w: Option<&str>) -> Result<usize, &'static str> {
+    w.ok_or(E_ARGS)?.parse::<u16>().map(usize::from).map_err(|_| E_NUM)
+}
+
+fn slot(w: Option<&str>) -> Result<usize, &'static str> {
+    num(w).and_then(|v| if v < SLOTS { Ok(v) } else { Err(E_NUM) })
+}
+
+fn color(w: Option<&str>) -> Result<u32, &'static str> {
+    let w = w.ok_or(E_ARGS)?;
+    if w.len() != 6 {
+        return Err(E_COLOR);
+    }
+    u32::from_str_radix(w, 16).map_err(|_| E_COLOR)
+}
+
+/// One line of the stream: Ok(None) for a blank line or a `#` comment. Numbers are 0..65535 pixels or cells, so no
+/// size can overflow; the frame clips every primitive to the panel's damaged cells, text to its grid.
+fn parse(line: &str) -> Result<Option<Cmd>, &'static str> {
+    let t = line.trim_start(); // trailing spaces stay: a padded text row overwrites what was there
+    let t = t.strip_suffix('\r').unwrap_or(t);
+    if t.trim().is_empty() || t.starts_with('#') {
+        return Ok(None);
+    }
+    let (op, rest) = t.split_once(' ').unwrap_or((t, ""));
+    if op == "text" || op == "bold" {
+        let mut w = rest.splitn(4, ' ');
+        let (col, row, c) = (num(w.next())?, num(w.next())?, color(w.next())?);
+        let s = w.next().unwrap_or("").chars().take(512).map(|ch| if ch.is_control() { ' ' } else { ch }).collect();
+        return Ok(Some(Cmd::Text(col, row, c, op == "bold", s)));
+    }
+    let mut w = rest.split_ascii_whitespace();
+    let cmd = match op {
+        "clear" => Cmd::Clear(match w.next() {
+            None => None,
+            r => Some(num(r)?),
+        }),
+        "release" => Cmd::Release,
+        "del" => Cmd::Prim(slot(w.next())?, None),
+        "rect" => {
+            let (i, x, y, w_, h, c) = (slot(w.next())?, num(w.next())?, num(w.next())?, num(w.next())?, num(w.next())?, color(w.next())?);
+            Cmd::Prim(i, Some(Prim::Rect { x, y, w: w_, h, c }))
+        }
+        "bar" => {
+            let (i, x, y, w_, h) = (slot(w.next())?, num(w.next())?, num(w.next())?, num(w.next())?, num(w.next())?);
+            let (num_, den, c) = (num(w.next())? as u32, num(w.next())? as u32, color(w.next())?);
+            Cmd::Prim(i, Some(Prim::Bar { x, y, w: w_, h, num: num_, den, c }))
+        }
+        "line" => {
+            let (i, x0, y0, x1, y1, c) = (slot(w.next())?, num(w.next())?, num(w.next())?, num(w.next())?, num(w.next())?, color(w.next())?);
+            Cmd::Prim(i, Some(Prim::Line { x0, y0, x1, y1, c }))
+        }
+        "spark" => {
+            let (i, x, y, w_, h) = (slot(w.next())?, num(w.next())?, num(w.next())?, num(w.next())?, num(w.next())?);
+            let (c, top) = (color(w.next())?, num(w.next())? as u32);
+            let v = w.next().ok_or(E_ARGS)?.split(',').map(|x| x.parse::<u32>().map_err(|_| E_NUM)).collect::<Result<Vec<_>, _>>()?;
+            if v.len() > SPARK_MAX {
+                return Err(E_ARGS);
+            }
+            Cmd::Prim(i, Some(Prim::Spark { x, y, w: w_, h, v, top, c }))
+        }
+        _ => return Err(E_CMD),
+    };
+    if w.next().is_some() {
+        return Err(E_ARGS);
+    }
+    Ok(Some(cmd))
+}
+
+/// The panel index of a /dev/gs name.
+pub fn panel(name: &str) -> Option<usize> {
+    PANELS.iter().position(|p| *p == name)
+}
+
+/// A write to /dev/gs/<name> (the shell's !write, the agent's write_file, a WASI program's fd_write by lines).
+pub fn write(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    write_to(panel(name).ok_or("not found")?, data)
+}
+
+/// The whole write is parsed first: a refused line (logged with its number in /proc/gs) changes nothing. The first
+/// accepted write takes the panel from the kernel until a `release`.
+pub fn write_to(p: usize, data: &[u8]) -> Result<(), &'static str> {
+    if !on() {
+        return Err(E_OFF);
+    }
+    let t = smp::rdtsc();
+    let parsed = (|| {
+        if data.len() > WRITE_MAX {
+            return Err((0, E_BIG));
+        }
+        let s = core::str::from_utf8(data).map_err(|_| (0, E_UTF8))?;
+        let mut v = Vec::new();
+        for (i, l) in s.lines().enumerate() {
+            if let Some(c) = parse(l).map_err(|e| (i + 1, e))? {
+                v.push(c);
+            }
+            if v.len() > CMD_MAX {
+                return Err((i + 1, E_BIG));
+            }
+        }
+        Ok(v)
+    })();
+    let mut l = GS.lock();
+    let g = l.as_mut().ok_or(E_OFF)?;
+    let cmds = match parsed {
+        Ok(v) => v,
+        Err((n, e)) => {
+            g.refused += 1;
+            g.why = format!("/dev/gs/{} line {}: {}", PANELS[p], n, e);
+            return Err(e);
+        }
+    };
+    if !RUNNER.load(Relaxed) {
+        g.own[p] = Own::Client;
+    }
+    g.cmds += cmds.len() as u64;
+    for c in cmds {
+        let s = &mut g.s[p];
+        match c {
+            Cmd::Clear(None) => s.clear(),
+            Cmd::Clear(Some(r)) => s.clear_row(0, r),
+            Cmd::Text(col, row, c, bold, txt) => s.text(col, row, &txt, c, bold),
+            Cmd::Prim(i, pr) => s.prim(i, pr),
+            Cmd::Release => g.native(p),
+        }
+    }
+    let us = smp::tsc_to_us(smp::rdtsc() - t);
+    g.cl_us = (us, g.cl_us.1.max(us));
+    Ok(())
+}
+
+/// Reading /dev/gs/<name>: the panel's size, owner and the command format.
+pub fn info(name: &str) -> Option<Vec<u8>> {
+    let p = panel(name)?;
+    let l = GS.lock();
+    let mut o = format!("panel: {}\n", name);
+    match l.as_ref() {
+        None => o.push_str("size: none (the GUI is off)\n"),
+        Some(g) => {
+            let (s, cw) = (&g.s[p], console::cell_w());
+            let _ = writeln!(o, "size: {} x {} cells, {} x {} pixels (cell {} x {})", s.cols, s.rows, s.cols * cw, s.rows * LH, cw, LH);
+            let _ = writeln!(o, "owner: {}", g.own[p].name());
+        }
+    }
+    o.push_str("commands, one per line (numbers 0 to 65535, pixels inside the panel, colors RRGGBB, SLOT 0 to 31):\n\
+        text COL ROW RRGGBB TEXT\nbold COL ROW RRGGBB TEXT\nrect SLOT X Y W H RRGGBB\nbar SLOT X Y W H NUM DEN RRGGBB\n\
+        spark SLOT X Y W H RRGGBB TOP V,V,... (TOP 0: the largest value)\nline SLOT X0 Y0 X1 Y1 RRGGBB\ndel SLOT\n\
+        clear [ROW]\nrelease\n");
+    Some(o.into_bytes())
 }
 
 /// /sys/module/ringzero/parameters/gui
@@ -608,6 +1137,16 @@ pub fn proc(o: &mut String) {
     let _ = writeln!(o, "frame time: last {} us, max {} us", g.last_us, g.max_us);
     let _ = writeln!(o, "server cpu: {} us of {} ms with the GUI on ({}.{:02} %)", cpu, wall / 1000,
         cpu * 100 / wall.max(1), cpu * 10_000 / wall.max(1) % 100);
+    for p in [LEFT, EVENTS, NET, FILES] {
+        let _ = writeln!(o, "panel {}: {}, native update last {} us, max {} us{}", PANELS[p], g.own[p].name(), g.upd[p].0, g.upd[p].1,
+            if WASI_PANELS.contains(&p) { format!(", gspanel run last {} us, max {} us", g.wasi_us[p].0, g.wasi_us[p].1) } else { String::new() });
+    }
+    let _ = writeln!(o, "client stream: {} commands, {} writes refused, write time last {} us, max {} us", g.cmds, g.refused,
+        g.cl_us.0, g.cl_us.1);
+    if !g.why.is_empty() {
+        let _ = writeln!(o, "last refused: {}", g.why);
+    }
+    let _ = writeln!(o, "files: {}", DIR.lock().0);
 }
 
 /// Kernel command line `gui.bench`: 100 full redraws and 100 one-token updates (6 cells in the agent tab),
@@ -654,5 +1193,15 @@ pub fn selftest() -> bool {
     let clip = s.cells[7].ch == 'x' && s.dmg == Some((3, 1, 4, 2));
     s.dmg = None;
     s.text(3, 1, "x", FG, false); // unchanged: no damage
-    wrap && scroll && clip && s.dmg.is_none() && param_write(b"maybe").is_err()
+    // T76b: a mark survives a scroll; the stream parser takes the documented forms and refuses the rest
+    let clean = s.dmg.is_none();
+    s.erase_from(0, 1, 0); // marked at row 1 before the scroll above: row 0 now
+    let erase = s.cells.iter().all(|c| c.ch == ' ') && (s.cx, s.cy) == (0, 0);
+    let ok = ["text 1 2 FF0000 hi there", "bold 0 0 00ff00 x", "rect 0 1 2 3 4 112233", "bar 31 0 0 10 2 3 4 ABCDEF",
+        "spark 2 0 0 50 10 C6140A 0 1,2,3", "line 3 0 0 65535 9 000000", "del 4", "clear", "clear 3", "release", "", "# note"]
+        .iter().all(|l| parse(l).is_ok());
+    let bad = ["blit 0 0", "rect 32 0 0 1 1 000000", "rect 0 0 0 1 1 00000", "rect 0 0 0 1 65536 000000", "bar 0 0 0 1 1 1",
+        "line 0 0 0 1 1 000000 9", "spark 0 0 0 1 1 000000 0 1,x", "text -1 0 000000 a", "del", "clear x"]
+        .iter().all(|l| parse(l).is_err());
+    wrap && scroll && clip && clean && param_write(b"maybe").is_err() && erase && ok && bad && write("nope", b"").is_err()
 }

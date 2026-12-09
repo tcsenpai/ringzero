@@ -74,6 +74,10 @@ Source: kernel/src/gs.rs; kernel/src/console.rs fb_char, glyph; kernel/src/shell
 - **WHEN** the GUI is on and the user asks the agent a question, then types `!ls`
 - **THEN** the turn is in the agent tab, the listing in the shell tab, kernel log lines in the log tab, and F1, F2, F3 show each tab
 
+#### Scenario: A line moves to another tab
+- **WHEN** the GUI is on, the prompt is in the agent tab and the user types `!uptime`
+- **THEN** the prompt and `!uptime` show in the shell tab only, not in the agent tab too
+
 #### Scenario: Bad value
 - **WHEN** the user types `!write /sys/module/ringzero/parameters/gui maybe`
 - **THEN** the write fails with `invalid argument: gui takes Y or N`
@@ -85,3 +89,19 @@ Source: kernel/src/gs.rs tick, flush, layout, proc
 #### Scenario: Stats
 - **WHEN** the GUI is on and the user types `!cat /proc/gs`
 - **THEN** the output has `frames:`, `damaged pixels:`, `frame time:` and `server cpu:` lines
+
+### Requirement: GraphicServer side panels
+With the GUI on, the side panels SHALL be refreshed once a second unless a client took them: system (clock, uptime, per-CPU load, RAM, tok/s, heap), events (switch, counts, last lines of /proc/agentd/events), network (link, address, rx and tx per second) and files (the directory the shell or the agent last worked in).
+Source: kernel/src/gs.rs gauges, worked_in; kernel/src/event.rs recent; kernel/src/net.rs panel; kernel/src/shell.rs fs_cmd
+
+#### Scenario: The file strip follows
+- **WHEN** the GUI is on and the user types `!ls /notes`
+- **THEN** the files panel shows /notes with its entries and `!cat /proc/gs` has `files: /notes`
+
+### Requirement: GraphicServer panel programs
+System and network SHALL be drawn by native kernel code. Events and files SHALL be drawn by the WASI program /bin/gspanel, which the kernel runs once a second at the idle prompt, and by native code when the program is missing or fails three runs in a row. /proc/gs SHALL report each panel's owner and its update times.
+Source: kernel/src/gs.rs idle, proc; kernel/src/wasm.rs panel_run; kernel/src/shell.rs readline; tools/wasm/gspanel
+
+#### Scenario: No program on the disk
+- **WHEN** the GUI is on and the disk has no /bin/gspanel.wasm
+- **THEN** `!log` has `no /bin/gspanel.wasm` and the events and files panels are drawn by the kernel

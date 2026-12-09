@@ -96,6 +96,18 @@ pub fn proc(o: &mut String) {
     }
 }
 
+/// T76b, the GUI's events panel: on, the counts (fired, rate-limited, filtered, refused), the number of log lines
+/// so far, and f(line) for the last k log lines, newest first.
+pub fn recent(k: usize, mut f: impl FnMut(&str)) -> (bool, [u64; 4], usize) {
+    let (s, n) = (st(), unsafe { LOG_I });
+    for i in (n.saturating_sub(k.min(LOG_N))..n).rev() {
+        if let Some(l) = &unsafe { &*core::ptr::addr_of!(LOG) }[i % LOG_N] {
+            f(l);
+        }
+    }
+    (s.on, s.count, n)
+}
+
 // ---- /sys parameters ----
 
 pub fn is_param(r: &str) -> bool {

@@ -82,8 +82,20 @@ Source: kernel/src/devfs.rs NAMES, writable; kernel/src/fs.rs virt_read; kernel/
 - **WHEN** the user types `!cat /dev/fb0`
 - **THEN** the output has a `size: WxH` line and `owner: console` with the GUI off
 
+### Requirement: GraphicServer panel files
+/dev/gs SHALL list the panels left, events, net and files; reading one SHALL give its size, owner and command format. A write SHALL be a command stream checked whole first: a malformed line SHALL fail it with `invalid argument` (EINVAL) and change nothing. A good write SHALL take the panel until `release`, drawing clipped to it.
+Source: kernel/src/devfs.rs; kernel/src/wasm.rs fd_write; kernel/src/gs.rs parse, write_to, info
+
+#### Scenario: A client draws
+- **WHEN** the GUI is on and the user types `!run gspanel events`
+- **THEN** the events panel shows the program's text and `!cat /proc/gs` has `panel events: client`
+
+#### Scenario: Malformed command
+- **WHEN** the user types `!write /dev/gs/net rect 40 0 0 1 1 FF0000`
+- **THEN** the write fails with `invalid argument: a /dev/gs number is out of range (0 to 65535, slots 0 to 31)` and the panel is unchanged
+
 ### Requirement: Devices are not read by cat
-The shell's `!cat` and the agent's cat SHALL refuse a device file other than /dev/null and /dev/fb0 with `is a device: read it with a program, e.g. head -c 16 /dev/urandom`, and SHALL print nothing for /dev/null.
+The shell's `!cat` and the agent's cat SHALL refuse a device file other than /dev/null, /dev/fb0 and /dev/gs/<panel> with `is a device: read it with a program, e.g. head -c 16 /dev/urandom`, and SHALL print nothing for /dev/null.
 Source: kernel/src/fs.rs DEVICE, virt_read, read; kernel/src/agent.rs fs_tool; kernel/src/shell.rs fs_cmd
 
 #### Scenario: Endless device

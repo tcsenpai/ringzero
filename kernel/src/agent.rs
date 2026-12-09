@@ -682,6 +682,7 @@ fn fs_tool<const N: usize>(c: &Call, o: &mut SBuf<N>, fx: &mut SBuf<160>) -> Res
             }
         }
     }
+    crate::gs::worked_in(&p, c.name == "ls"); // T76b: the GUI's file strip follows the agent
     Ok(Outcome::Ran)
 }
 
