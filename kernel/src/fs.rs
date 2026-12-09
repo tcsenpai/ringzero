@@ -245,6 +245,7 @@ pub fn read(path: &str, off: u64, max: usize) -> Result<(Vec<u8>, u64), &'static
 pub fn write(path: &str, data: &[u8]) -> Result<(), &'static str> {
     match mount_of(check(path)?) {
         (Mount::Sys, r) if r == crate::sysfs::POWER => return crate::sysfs::power_write(data),
+        (Mount::Sys, r) if crate::sysfs::phase_param(r).is_some() => return crate::sysfs::phase_write(crate::sysfs::phase_param(r).unwrap(), data),
         #[cfg(feature = "gpu")]
         (Mount::Sys, r) if r == crate::sysfs::GPU_ENABLE => return crate::gpu::param_write(data),
         (Mount::Dev, r) if crate::devfs::writable(r) => {

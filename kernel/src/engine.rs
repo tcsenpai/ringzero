@@ -11,11 +11,12 @@ unsafe extern "C" {
     fn silu_mul_avx2(gate_inout: *mut f32, up: *const f32, n: u64);
     pub fn argmax_f32(x: *const f32, n: u64) -> u64;
     pub fn model_init(base: *const u8, size: u64, max_seq_override: u64) -> i64;
-    pub fn transformer_forward(token: u32, pos: u64, compute_logits: i32);
+    #[link_name = "transformer_forward"]
+    fn transformer_forward_asm(token: u32, pos: u64, compute_logits: i32);
     /// M4.8 batched prefill (engine/prefill.asm): block buffers for up to max_b tokens (0 ok, <0 error)
     pub fn prefill_init(max_b: u64) -> i64;
-    /// n prompt tokens (1..max_b) at pos0.. in one pass, state bit-identical to n transformer_forward calls
-    pub fn transformer_prefill(toks: *const u32, n: u64, pos0: u64, compute_logits: i32);
+    #[link_name = "transformer_prefill"]
+    fn transformer_prefill_asm(toks: *const u32, n: u64, pos0: u64, compute_logits: i32);
     /// TSC spent in transformer_prefill / in its batched matmuls (the /prefill profile)
     pub static mut pf_tsc_all: u64;
     pub static mut pf_tsc_mm: u64;
@@ -42,6 +43,19 @@ unsafe extern "C" {
     pub fn tp_matmul_q8_0(w: *const u8, x: *const f32, out: *mut f32, m: u64, k: u64);
     /// bytes per KV cache element: 2 (FP16, default build) or 4 (RINGZERO_KV=f32)
     pub static kv_elt_bytes: u64;
+}
+
+/// One token through the model. T170: runs with the decode thread count (smp::phase).
+pub unsafe fn transformer_forward(token: u32, pos: u64, compute_logits: i32) {
+    crate::smp::phase(crate::smp::DECODE);
+    unsafe { transformer_forward_asm(token, pos, compute_logits) }
+}
+
+/// n prompt tokens (1..max_b) at pos0.. in one pass, state bit-identical to n transformer_forward calls.
+/// T170: runs with the prefill thread count (smp::phase).
+pub unsafe fn transformer_prefill(toks: *const u32, n: u64, pos0: u64, compute_logits: i32) {
+    crate::smp::phase(crate::smp::PREFILL);
+    unsafe { transformer_prefill_asm(toks, n, pos0, compute_logits) }
 }
 
 /// g_ctx field at byte offset `off` (engine/constants.inc CTX_*).

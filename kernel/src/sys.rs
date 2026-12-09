@@ -37,10 +37,12 @@ pub fn cpuinfo<const N: usize>(o: &mut SBuf<N>) {
 
 pub fn cores<const N: usize>(o: &mut SBuf<N>) {
     let n = smp::MAX_THREADS.load(Relaxed);
+    // T170: a phase's own count, or the cores setting when it is 0
+    let ph = |p| match smp::phase_threads(p) { 0 => smp::base_threads(), k => k.min(n) };
     let _ = write!(
         o,
-        "{} cores online: core 0 = BSP (shell, agent loop, engine slice), cores 1-{} = engine workers; {} of {} used for inference; {} parked now",
-        n, n - 1, smp::threads(), n, smp::parked()
+        "{} cores online: core 0 = BSP (shell, agent loop, engine slice), cores 1-{} = engine workers; {} of {} used for inference (prefill {}, decode {}); {} parked now",
+        n, n - 1, smp::base_threads(), n, ph(smp::PREFILL), ph(smp::DECODE), smp::parked()
     );
 }
 

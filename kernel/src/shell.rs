@@ -461,7 +461,7 @@ pub fn set_setting<const N: usize>(key: &str, val: &str, o: &mut SBuf<N>) -> boo
         "cores" => match val.parse::<u64>() {
             Ok(k) if k >= 1 && k <= smp::MAX_THREADS.load(Relaxed) => {
                 smp::set_threads(k);
-                let _ = write!(o, "cores = {} of {} used for inference", smp::threads(), smp::MAX_THREADS.load(Relaxed));
+                let _ = write!(o, "cores = {} of {} used for inference", smp::base_threads(), smp::MAX_THREADS.load(Relaxed));
                 true
             }
             _ => {

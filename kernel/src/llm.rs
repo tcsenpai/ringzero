@@ -252,6 +252,7 @@ fn run(prompt: &[u8], o: &Opts) -> Stats {
     // logits land in the same buffer, so the sampler below does not change
     #[cfg(feature = "gpu")]
     let gpu = crate::gpu::active()
+        && { smp::phase(smp::GPU); true } // T170: the GPU phase thread count (default 1: the workers sleep)
         && crate::gpu::prefill(unsafe { core::slice::from_raw_parts(ptoks, n as usize) }, logits_mut());
     #[cfg(not(feature = "gpu"))]
     let gpu = false;
@@ -695,6 +696,7 @@ pub fn gpu_on() -> bool {
 fn gpu_fwd(t: &[u32], pos: u64, logits: bool) -> bool {
     #[cfg(feature = "gpu")]
     if gpu_on() {
+        smp::phase(smp::GPU); // T170
         if crate::gpu::ctx_forward(&rec()[..pos as usize], t, logits.then(logits_mut)) {
             return true;
         }

@@ -15,6 +15,8 @@ unsafe extern "C" {
     static mut tp_park_enable: u32;
     static mut tp_park_tsc: u64;
     static tp_wakeups: u64;
+    static mut tp_excl_park: u32;
+    static mut tp_done_arr: [u8; 64 * 64];
 }
 
 pub static TSC_HZ: AtomicU64 = AtomicU64::new(0);
@@ -130,6 +132,8 @@ pub static mut PARK: Park = Park::Idle;
 
 fn set_park(enable: bool, us: u64) {
     unsafe {
+        // T170: workers left out by the phase thread count sleep unless parking is off (or there is no x2APIC)
+        addr_of_mut!(tp_excl_park).write_volatile((PARK != Park::Off) as u32);
         addr_of_mut!(tp_park_tsc).write_volatile(us_to_tsc(us));
         addr_of_mut!(tp_park_enable).write_volatile(enable as u32);
     }
@@ -156,9 +160,85 @@ pub fn threads() -> u64 {
     unsafe { addr_of!(tp_n_threads).read_volatile() }
 }
 
+/// T170: the `cores` setting (`!set cores`): the thread count of every phase whose own count is 0.
+static BASE: AtomicU64 = AtomicU64::new(1);
+
+pub fn base_threads() -> u64 {
+    BASE.load(Relaxed)
+}
+
+/// `!set cores N`: the base count, applied now.
 pub fn set_threads(n: u64) {
     let n = n.clamp(1, MAX_THREADS.load(Relaxed));
+    BASE.store(n, Relaxed);
+    apply(n);
+}
+
+/// T170: engine phases with their own thread count (/sys/module/ringzero/parameters/<name>_threads).
+pub const PREFILL: usize = 0;
+pub const DECODE: usize = 1;
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub const GPU: usize = 2;
+pub const PHASES: [&str; 3] = ["prefill", "decode", "gpu"];
+/// 0 = the `cores` setting. GPU defaults to 1: while the GPU engine runs a turn the BSP waits on the GPU and every
+/// worker sleeps instead of spinning.
+static PHASE_THREADS: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(1)];
+
+pub fn phase_threads(p: usize) -> u64 {
+    PHASE_THREADS[p].load(Relaxed)
+}
+
+/// Set a phase's count (0 = follow `cores`); refused above the online CPUs.
+pub fn set_phase_threads(p: usize, n: u64) -> Result<(), &'static str> {
+    if n > MAX_THREADS.load(Relaxed) {
+        return Err("invalid argument: more threads than online CPUs (0 = the cores setting)");
+    }
+    PHASE_THREADS[p].store(n, Relaxed);
+    Ok(())
+}
+
+/// Called before each engine call of phase p (engine.rs, llm.rs): switch the worker count if it differs.
+pub fn phase(p: usize) {
+    let n = match PHASE_THREADS[p].load(Relaxed) {
+        0 => BASE.load(Relaxed),
+        n => n.min(MAX_THREADS.load(Relaxed)),
+    };
+    if n != threads() {
+        apply(n);
+    }
+}
+
+/// Resync word of worker t (dword +4 of its tp_done_arr line, engine/smp.asm).
+fn resync_word(t: u64) -> *mut u32 {
+    unsafe { (addr_of_mut!(tp_done_arr) as *mut u8).add(t as usize * 64 + 4) as *mut u32 }
+}
+
+/// Set tp_n_threads (BSP, between jobs). Raising it first asks each newly used worker to adopt the current
+/// generation, wakes the sleeping ones and waits for every acknowledgement, so no worker joins a job with a stale
+/// generation (engine/smp.asm T170). A worker that does not answer in 1 s leaves the count unchanged.
+fn apply(n: u64) {
+    let old = threads();
+    if n <= old {
+        unsafe { addr_of_mut!(tp_n_threads).write_volatile(n) };
+        return;
+    }
+    (old..n).for_each(|t| unsafe { resync_word(t).write_volatile(0) });
     unsafe { addr_of_mut!(tp_n_threads).write_volatile(n) };
+    core::sync::atomic::fence(SeqCst); // the stores before the IPI (an x2APIC ICR write does not serialize)
+    if X2APIC.load(Relaxed) {
+        unsafe { wrmsr(0x830, 0b11 << 18 | 0xF0) }; // all-excluding-self, fixed, WAKE_VECTOR
+    }
+    let t_end = rdtsc() + us_to_tsc(1_000_000);
+    for t in old..n {
+        while unsafe { resync_word(t).read_volatile() } == 0 {
+            if rdtsc() > t_end {
+                unsafe { addr_of_mut!(tp_n_threads).write_volatile(old) };
+                crate::klog!(b'W', "smp:  worker {} did not answer the resync, threads stay {}", t, old);
+                return;
+            }
+            core::hint::spin_loop();
+        }
+    }
 }
 
 /// Release every AP into the asm worker loop. Returns the number of worker threads (BSP included).
@@ -177,6 +257,8 @@ pub fn start(mp: &MpResponse) -> u64 {
     }
     park_phase(false);
 
+    // T170: every AP starts inside the thread count, so none sleeps as excluded before the count is final
+    unsafe { addr_of_mut!(tp_n_threads).write_volatile(64) };
     let mut tid = 1u64;
     for cpu in mp.cpus() {
         if cpu.lapic_id == mp.bsp_lapic_id() {
@@ -196,7 +278,8 @@ pub fn start(mp: &MpResponse) -> u64 {
     }
     let online = unsafe { tp_n_online.load(Acquire) } as u64;
     MAX_THREADS.store(online + 1, Relaxed);
-    set_threads(online + 1);
+    BASE.store(online + 1, Relaxed);
+    unsafe { addr_of_mut!(tp_n_threads).write_volatile(online + 1) };
     crate::klog!(b'I',
         "smp:  {} of {} APs online in the worker loop, x2APIC={}, TSC-deadline idle timer={}",
         online, want, x2, x2 && deadline

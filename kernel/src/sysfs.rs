@@ -13,6 +13,26 @@ pub const POWER: &str = "power/state";
 #[cfg(feature = "gpu")]
 pub const GPU_ENABLE: &str = "module/nvidia/parameters/enable";
 
+/// T170: per-phase engine thread counts, module parameters of "ringzero" (0 = the cores setting)
+const PARAMS: &str = "module/ringzero/parameters/";
+
+/// The phases with a file in this build (gpu only with the GPU engine).
+fn phases() -> &'static [&'static str] {
+    if cfg!(feature = "gpu") { &smp::PHASES } else { &smp::PHASES[..2] }
+}
+
+/// The phase index of a `<phase>_threads` parameter path.
+pub fn phase_param(r: &str) -> Option<usize> {
+    let n = r.strip_prefix(PARAMS)?.strip_suffix("_threads")?;
+    phases().iter().position(|p| *p == n)
+}
+
+/// `echo N > /sys/module/ringzero/parameters/<phase>_threads`
+pub fn phase_write(p: usize, data: &[u8]) -> Result<(), &'static str> {
+    let n = core::str::from_utf8(data).unwrap_or("").trim().parse::<u64>().map_err(|_| "invalid argument: a thread count (0 = the cores setting)")?;
+    smp::set_phase_threads(p, n)
+}
+
 fn addr(d: u8, f: u8) -> String {
     format!("0000:00:{:02x}.{}", d, f)
 }
@@ -22,8 +42,10 @@ fn nodes() -> Vec<String> {
     let mut v: Vec<String> = ["class/", "class/block/", "bus/", "bus/pci/", "bus/pci/devices/", "devices/", "devices/system/",
         "devices/system/cpu/", "devices/system/cpu/online", "devices/system/cpu/possible", "devices/system/cpu/inference",
         "power/", POWER].iter().map(|s| String::from(*s)).collect();
+    v.extend(["module/", "module/ringzero/", PARAMS].map(String::from));
+    v.extend(phases().iter().map(|p| format!("{}{}_threads", PARAMS, p)));
     #[cfg(feature = "gpu")] // T166: the GPU engine switch, as a module parameter
-    v.extend(["module/", "module/nvidia/", "module/nvidia/parameters/", GPU_ENABLE].map(String::from));
+    v.extend(["module/nvidia/", "module/nvidia/parameters/", GPU_ENABLE].map(String::from));
     if crate::net::present() {
         v.extend(["class/net/", "class/net/eth0/", "class/net/eth0/statistics/"].map(String::from));
         v.extend(crate::net::SYS_KEYS.iter().map(|k| format!("class/net/eth0/{}", k)));
@@ -57,7 +79,7 @@ pub fn list(r: &str) -> Option<Vec<(String, bool, u64)>> {
 pub fn role(i: u64) -> &'static str {
     match i {
         0 => "BSP: shell, agent loop, engine slice",
-        _ if i < smp::threads() => "engine worker",
+        _ if i < smp::base_threads() => "engine worker",
         _ => "engine worker, not used for inference now (!set cores)",
     }
 }
@@ -71,7 +93,8 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
     let cpus = smp::MAX_THREADS.load(Relaxed);
     let v: String = match r {
         "devices/system/cpu/online" | "devices/system/cpu/possible" => range(cpus),
-        "devices/system/cpu/inference" => range(smp::threads()),
+        "devices/system/cpu/inference" => range(smp::base_threads()),
+        _ if phase_param(r).is_some() => format!("{}", smp::phase_threads(phase_param(r)?)),
         POWER => String::from("disk"),
         #[cfg(feature = "gpu")]
         GPU_ENABLE => String::from(crate::gpu::param_read()),
@@ -125,4 +148,6 @@ pub fn selftest() -> bool {
         && read("devices/system/cpu/online").is_some_and(|v| v.ends_with(b"\n")) && range(8) == "0-7"
         && list("power").is_some_and(|v| v == vec![(String::from("state"), false, 5)])
         && power_write(b"mem").is_err() && power_write(b"x").is_err()
+        && phase_param("module/ringzero/parameters/decode_threads") == Some(smp::DECODE) && phase_param("module/ringzero/parameters/x_threads").is_none()
+        && phase_write(smp::DECODE, b"x").is_err() && phase_write(smp::DECODE, b"9999").is_err()
 }

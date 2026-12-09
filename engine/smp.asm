@@ -9,6 +9,11 @@
 ;   - M4.8: tp_matmul_q8_0_batch (job kind tp_K = 2): one weight pass for a block of prompt tokens.
 ;   - M7: the batch job gets the worker tid (its Q4_0 row buffer); Q4_0 weights need nothing else here
 ;     (matmul_q8_0_range dispatches on the weight pointer's tag bit).
+;   - T170: a worker with tid >= tp_n_threads (excluded by the per-phase thread count) sleeps in hlt when
+;     tp_excl_park is set, without counting in tp_n_parked, so jobs never send it a wake IPI. Before the BSP
+;     raises tp_n_threads it clears the worker's resync word (dword +4 of its tp_done_arr line); the worker
+;     adopts the current tp_gen and sets the word to 1, and the BSP waits for that before the next job, so a
+;     worker that slept through jobs never latches a stale generation (smp.rs set_threads).
 ; The partitioning and the job protocol (tp_gen / tp_done_arr) are unchanged, so results stay
 ; bit-identical across core counts.
 
@@ -103,6 +108,8 @@ global tp_n_parked
 global tp_park_enable
 global tp_park_tsc
 global tp_wakeups
+global tp_excl_park
+global tp_done_arr
 
 ; ----------------------------------------------------------------------------
 ; AP entry from Limine MP: rdi = struct limine_mp_info * (extra_argument = tid at +24).
@@ -122,16 +129,32 @@ ap_limine_entry:
     mov     rdi, r12
     call    ap_init
     call    enable_avx_fpu
+    lea     rax, [rel tp_done_arr]      ; T170: resync word 1 = in sync (only the BSP clears it)
+    mov     rcx, r12
+    shl     rcx, 6
+    mov     dword [rax + rcx + 4], 1
     lock inc dword [rel tp_n_online]
 
     mov     r13d, [rel tp_gen]          ; my_gen
 .worker_wait:
+    call    .resync_check
+    ; T170: excluded worker: sleep until an IPI (the BSP raising tp_n_threads, or any other wake)
+    cmp     r12, [rel tp_n_threads]
+    jb      .active
+    cmp     dword [rel tp_excl_park], 0
+    je      .active
+    sti
+    hlt
+    cli
+    jmp     .worker_wait
+.active:
     rdtsc
     shl     rdx, 32
     or      rax, rdx
     add     rax, [rel tp_park_tsc]
     mov     rbx, rax                    ; rbx = park deadline (TSC)
 .spin:
+    call    .resync_check
     mov     eax, [rel tp_gen]
     cmp     eax, r13d
     jne     .got_job
@@ -223,6 +246,19 @@ ap_limine_entry:
     shl     rcx, 6                      ; tid * 64
     mov     [rax + rcx], r13d
     jmp     .worker_wait
+
+; T170: resync word 0 = the BSP asks this worker to adopt the current generation (no job is in flight then).
+; Clobbers rax, rcx.
+.resync_check:
+    lea     rax, [rel tp_done_arr]
+    mov     rcx, r12
+    shl     rcx, 6
+    cmp     dword [rax + rcx + 4], 0
+    jne     .resync_ret
+    mov     r13d, [rel tp_gen]
+    mov     dword [rax + rcx + 4], 1
+.resync_ret:
+    ret
 
 ap_halt:
     cli
@@ -493,6 +529,7 @@ tp_n_parked:       resd 1               ; own line: written by parking workers
 alignb 64
 tp_park_enable:    resd 1               ; read-mostly (Rust writes between requests)
 tp_n_online:       resd 1
+tp_excl_park:      resd 1               ; T170: excluded workers hlt (Rust)
 tp_park_tsc:       resq 1
 alignb 64
 tp_wakeups:        resq 1               ; BSP-only counter, kept off the workers' lines
