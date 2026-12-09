@@ -5,8 +5,8 @@
 #                                  label: Lua's other gotos become loops, calls and fall-throughs (ldo.c, lvm.c,
 #                                  lstrlib.c), and luaconf.h uses Lua's own '%a' formatter (wcc's printf has none)
 #   tools/lua/rz/                  what Lua needs and XCC's libc lacks: locale.h, signal.h, the rest of stdio.h and
-#                                  time.h, system(), a working pow() and LLONG_MIN, an O(1) malloc (rz.c, and
-#                                  headers with #include_next)
+#                                  time.h, system(), a working pow() and LLONG_MIN (rz.c, and headers with
+#                                  #include_next); the O(1) malloc moved to XCC's libc (T189, tools/xcc/libc.patch)
 #   tools/lua/check.lua, repl.txt  a self-checking script and REPL input for the result
 #   tools/lua.sh [OUT]  (default build/lua): OUT/root/usr/src/lua (src, rz, tests, o for the objects), and
 #   OUT/cmds.txt, the ringzero commands that build /usr/src/lua/lua.wasm: one `!run cc -c` per file, then the link.

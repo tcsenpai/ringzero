@@ -369,6 +369,112 @@ time $W build/xcc/root/bin/cc.wasm -c -o /tmp/v.o /bench/valtest.c
 and its paths under `/usr/src/lua` mapped the same way.) Each later stage reruns the same boot into
 `build/bench-STAGE` and the table goes into its RESULT doc next to this baseline.
 
+## Stage 0 results (T189)
+
+Measured with the daily-driving benchmark above (2B q8 ISO, 8 vCPU KVM guest, BIOS, one boot per column, 3 rounds,
+median), on the same main kernel in both columns: stage 0 changed no kernel code. Before: cc.wasm and XCC's libc as
+on main, `/usr/src/lua/lua.wasm` built by T185. After: cc.wasm and libc with `tools/xcc/libc.patch`, Lua rebuilt on
+ringzero by the new cc.wasm in the same boot. Both boots: SELFTEST PASS, `/prefill 32` state hash
+`0x59a85b34408e94fc`.
+
+| Command | Before (ms, M fuel) | After (ms, M fuel) | Speedup |
+|---|---:|---:|---:|
+| `ls /bin` | 88, 6 | 112, 6 | (same work) |
+| `rg --version` | 80, 0 | 97, 0 | (same work) |
+| `rg -c static /usr/src/lua/src` | 527, 30 | 626, 30 | (same work) |
+| `jq -n 1` | 61, 22 | 61, 22 | (same work) |
+| `jq "[.[] \| .v] \| add" d.json` | 808, 2,872 | 1,118, 2,872 | (same work) |
+| `lua -v` / Lua built on ringzero `-v` | 26 / 30 | 25 / 30 | (same work) |
+| `lua fib.lua` (host-built Lua) | 5,074, 10,493 | 4,794, 10,493 | (same work) |
+| fib.lua, Lua built on ringzero | 4,704, 14,238 | 3,280, 14,258 | 1.4x |
+| `sqlite3 :memory: < q.sql` | 4,068, 104,261 | 3,025, 104,261 | (same work) |
+| `cc -o h.wasm hello.c` | 604, 10 | 54, 9 | **11x** |
+| `cc -c valtest.c` (2,596 lines) | 7,692, 462 | 484, 239 | **16x** |
+| `cc -O2 -c lvm.c` (Lua's VM) | 60,995 (39,611 to 87,854), 5,076 | 1,176, 757 | **52x** |
+| Lua 5.4.8 build, 34 compiles + link | 840 s (T185) | 17.1 s, 7,043 M | **49x** |
+| Lua official tests, 28 files | 15.0 s, 24/28 pass | 17.6 s, 24/28 pass | (same work, see below) |
+| `kibi k.txt` | hangs (see below) | hangs | |
+
+"Same work" rows run unchanged programs: their fuel is equal and their time moved with the build box's load
+(other agents' guests and builds share it), which is the noise floor of this benchmark: 20 to 40% between boots
+for the same fuel. Host reference (wasmtime 39, same box): lvm.c 1.53 s before, 0.06 s after; valtest.c 0.11 s
+before, 0.03 s after; the Lua build 0.8 s after (about 8 s before).
+
+### What changed and why
+
+- **XCC's libc** (`tools/xcc/libc.patch`, applied by `tools/xcc.sh` to a clean checkout of the pinned commit; it
+  is in both cc.wasm and every program cc links):
+  - malloc, free, realloc: size classes (16, 24, 32, 48, ...: at most 1.5x the request), one free list each, O(1).
+    The node CPU profile of cc.wasm compiling lvm.c had 68.6% of samples in `malloc` and 23.6% in `free` (K&R's
+    list walk); after the patch the profile is spread over the preprocessor and compiler (`table_put` 8%,
+    `malloc` 5%). Lua's own copy of this allocator in `tools/lua/rz/rz.c` (T185) is gone, Lua uses the libc's.
+  - The second profile showed `fgetc` -> `fread` -> the FILE read hook per byte under `getline`, and the writes of
+    the preprocessed text flushed at every newline. fgetc now takes the byte from the stream buffer, regular files
+    are fully buffered (a terminal or pipe still flushes at newline), and fopen's buffers grow from 256 (read) and
+    128 (write) bytes to 4 KiB. On ringzero this is the larger half of the gain: every WASI `fd_write` to a file
+    is a FAT write and flush (`fs::write_file_at`), so cc's per-line writes cost far more than their fuel.
+  - calloc checks `nmemb * size` for overflow; `brk` returns an error when `memory.grow` fails instead of handing
+    out memory that does not exist.
+  - F34's libc bugs: fread now returns a character pushed back by ungetc (Lua's files.lua:180 passes, the file
+    now stops at line 248, `os.rename` over an existing file); strtod rejects `0x 2` and a hex `p` without digits
+    (math.lua:480 and 484 pass, it now stops at 606: `2^i % 3`, XCC's fmod); printf `%.99f` of 1e308 writes all
+    309 digits exactly (strings.lua:272 passes, it now stops at 273: strtod does not read that number back
+    exactly, a correctly rounded strtod is not cheap). Still 24 of 28 test files, each failing later than before.
+- **Preprocessor**: nothing left to fix cheaply. After the libc patch the profile has no hot spot above 9%.
+- **kibi**: it asks the console for the cursor position (`ESC [6n`) and waits; the boot script's Ctrl-Q arrives
+  before it reads keys, so the item hangs in both columns. Not a speed issue; left out of the table.
+
+### wasmi configuration (host A/B, then checked on ringzero)
+
+A host harness (wasmi 2.0.5 with wasmi_wasi, the kernel's fuel costs and recursion depth) ran cc.wasm (valtest.c),
+cc.wasm (lvm.c) and Lua (fib.lua) in each configuration, 3 times, alternating. The box was shared, so differences
+under about 20% are noise.
+
+| Configuration | valtest.c | fib.lua | Note |
+|---|---:|---:|---|
+| portable-dispatch, 16 codegen units (the kernel today) | 690-770 ms | 3.4-4.8 s | |
+| portable-dispatch, wasmi in 1 codegen unit | 550-760 ms | 3.2-4.8 s | no gain |
+| portable-dispatch, fat LTO | 680-765 ms | 3.4-4.9 s | no gain |
+| tail-call dispatch, 16 codegen units | stack overflow | stack overflow | handlers end in real calls |
+| tail-call dispatch, wasmi in 1 codegen unit | 285-430 ms | 1.2-1.8 s | **about 2.5x faster** |
+| any of the above, fuel off | within noise | within noise | fuel costs under about 15% |
+
+- **Dispatch, the cause found.** wasmi's tail-call handlers take 9 arguments (`extern "sysv64"`: the store, ip,
+  sp, mem0, mem0_len, instance, `ireg: u64`, `freg32: f32`, `freg64: f64`). With the hard-float ABI the two floats
+  travel in XMM registers and one integer argument on the stack; on `x86_64-unknown-none` (soft-float) the floats
+  are integer arguments too, so three go on the stack, and LLVM does not turn a call into a sibling call when it
+  has to rewrite stack arguments. A kernel build with `auto-dispatch` and wasmi in one codegen unit confirms it:
+  `i64_mul_rri` still pushes three arguments and ends in `call *0x10(%rax)`, so it would overflow as in M5b. The
+  fix is either wasmi's `unstable` feature (Rust's `become`, a guaranteed tail call, nightly only; ringzero pins
+  1.92 stable) or a hard-float kernel target; neither is a stage 0 change. Kept: `portable-dispatch`.
+- **Fuel** stays on: it is how the budget, Ctrl-C and the low-heap check get control (`stop()` between slices of
+  10 M fuel), wasmi has no epoch interruption, and turning it off saved less than the noise.
+- **Codegen units / LTO**: no gain with portable dispatch; not changed.
+- **Soft-float**: the interpreter itself is not slower on ringzero than on the host: fib.lua runs at 0.41-0.48
+  ms per M fuel in both (host 4.3 s for 10,493 M fuel; ringzero 3.8 to 5.1 s), with its `math.sqrt` and float
+  adds through soft-float. Not worth a hard-float target on this evidence alone; it matters again for tail calls.
+- **Compilation mode**: `Lazy` instead of the default lazy translation saves 30 ms of the 146 ms startup of
+  python3.wasm (31 MB) on the host; a bad function would trap when first called instead of failing the load. Not
+  changed.
+- **The 3x variance** is the file path, not the interpreter: lvm.c took 39.6, 61.0 and 87.9 s for the same 5,076
+  M fuel (12 to 17 ms per M fuel, against 0.4 to 0.5 for fib.lua in the same boot), because each of cc's thousands
+  of small `fd_write`s is a synchronous FAT write and flush whose cost follows the build box's disk load. With the
+  buffered libc the same compile takes 1.18 to 1.67 s.
+
+### What is left for stage 1
+
+- The 5 to 10x gap of the study is now explained: on the host wasmi (portable dispatch) runs cc at the same speed
+  per fuel as ringzero's wasmi for compute, and the rest was the program (malloc) and the per-write disk flush.
+  What remains is interpretation itself: host wasmtime is still about 20x faster than wasmi on the patched cc.wasm
+  (lvm.c 0.06 s vs 1.2 s). Stage 1 (Wasmtime AOT for shipped /bin apps) is the way to that.
+- Tail-call dispatch (about 2.5x on the host) needs `become` (nightly) or a hard-float kernel: an option to weigh
+  against Wasmtime AOT, not on top of it.
+- `fs::write_file_at` flushes the FAT on every write: a program that writes a file in small pieces through its own
+  unbuffered writes (not cc any more) still pays a disk flush per call. Flushing at close and fsync would be POSIX,
+  but changes what survives a power cut mid-run; a separate decision.
+- Lua: strtod exact for long inputs (strings.lua:273), fmod for large doubles (math.lua:606), rename over an
+  existing file (files.lua:248), the cwd (attrib.lua:33).
+
 ## Sources
 
 All accessed 2026-12-09.

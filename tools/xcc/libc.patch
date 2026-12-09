@@ -1,0 +1,417 @@
+T189: ringzero's changes to XCC's libc (MIT, like XCC), applied by tools/xcc.sh to the pinned commit.
+malloc/free/realloc: size classes instead of K&R's list walk; calloc: overflow check; brk: a failed
+memory.grow is an error; fgetc: from the read buffer; regular files: not flushed at each newline;
+fopen: 4 KiB buffers; fread: returns a character pushed back by ungetc; strtod: "0x" needs a hex digit
+and "p" an exponent; printf: %f of 1e18 and above in full instead of %e.
+
+diff --git a/libsrc/_wasm/unistd/brk.c b/libsrc/_wasm/unistd/brk.c
+index c966c549..f02f08b6 100644
+--- a/libsrc/_wasm/unistd/brk.c
++++ b/libsrc/_wasm/unistd/brk.c
+@@ -9,21 +9,24 @@ static void *curbrk = &__heap_base;
+ #define MEMORY_PAGE_BIT  (16)
+ #define MEMORY_INDEX  (0)
+ 
+-static inline void _growTo(void *ptr) {
++static inline int _growTo(void *ptr) {
+   size_t page = (((size_t)ptr) + ((1 << MEMORY_PAGE_BIT) - 1)) >> MEMORY_PAGE_BIT;
+   size_t count = __builtin_wasm_memory_size(MEMORY_INDEX);
+   if (page > count) {
+     const size_t grow = page - count;
+-    __builtin_wasm_memory_grow(MEMORY_INDEX, grow);
++    if ((int)__builtin_wasm_memory_grow(MEMORY_INDEX, grow) < 0)
++      return EOF;
+   }
++  return 0;
+ }
+ 
+ int brk(void *addr) {
+   if (addr <= curbrk)
+     return EOF;
+   void *p = (void*)((((intptr_t)addr) + (HEAP_ALIGN - 1)) & -HEAP_ALIGN);
++  if (_growTo(p) < 0)
++    return EOF;
+   curbrk = p;
+-  _growTo(p);
+   return 0;
+ }
+ 
+diff --git a/libsrc/stdio/_file.c b/libsrc/stdio/_file.c
+index c2a8779f..36a32a24 100644
+--- a/libsrc/stdio/_file.c
++++ b/libsrc/stdio/_file.c
+@@ -23,6 +23,9 @@ static void _finit(FILE *fp) {
+     case S_IFSOCK:
+       fp->flag |= FF_FIFO;
+       break;
++    case S_IFREG:
++      fp->flag |= FF_REGULAR;
++      break;
+     default:
+       break;
+     }
+@@ -91,7 +94,7 @@ ssize_t _fwrite(void *cookie, const char *buf, size_t size) {
+     char c = *buf++;
+     fp->wbuf[fp->wp++] = c;
+     if (fp->wp >= fp->wcapa ||
+-        (c == '\n' && !(fp->flag & FF_BINARY))) {
++        (c == '\n' && !(fp->flag & (FF_BINARY | FF_REGULAR)))) {
+       if ((*fp->flush)(fp) != 0)
+         return i;
+     }
+diff --git a/libsrc/stdio/_file.h b/libsrc/stdio/_file.h
+index fe2a0d2f..cefe7790 100644
+--- a/libsrc/stdio/_file.h
++++ b/libsrc/stdio/_file.h
+@@ -9,6 +9,7 @@
+ #define FF_EOF          (1 << 3)
+ #define FF_GROWMEM      (1 << 4)
+ #define FF_FIFO         (1 << 5)
++#define FF_REGULAR      (1 << 6)  // a regular file: fully buffered, not flushed at each newline
+ #define FF_INITIALIZED  (1 << 15)
+ 
+ typedef ssize_t (*cookie_read_function_t)(void *cookie, char *buf, size_t size);
+diff --git a/libsrc/stdio/fdopen.c b/libsrc/stdio/fdopen.c
+index 3800e275..ed18a554 100644
+--- a/libsrc/stdio/fdopen.c
++++ b/libsrc/stdio/fdopen.c
+@@ -8,8 +8,8 @@
+ 
+ #include "_file.h"
+ 
+-#define RCAPA  256
+-#define WCAPA  128
++#define RCAPA  4096  // ringzero: was 256 and 128, one WASI call (a disk access) per 256 or 128 bytes
++#define WCAPA  4096
+ 
+ static int _fclose(void *cookie) {
+   FILE *fp = cookie;
+diff --git a/libsrc/stdio/fgetc.c b/libsrc/stdio/fgetc.c
+index 66685203..ad4f1701 100644
+--- a/libsrc/stdio/fgetc.c
++++ b/libsrc/stdio/fgetc.c
+@@ -9,6 +9,12 @@ int fgetc(FILE *fp) {
+     return uc;
+   }
+ 
++  if (fp->rp < fp->rs) {  // from the read buffer, as _fread would (getline reads a byte at a time)
++    int c = fp->rbuf[fp->rp++];
++    if (fp->rp >= fp->rs)
++      fp->rp = fp->rs = 0;
++    return c;
++  }
+   unsigned char c;
+   size_t count = fread(&c, 1, 1, fp);
+   return count == 1 ? c : EOF;
+diff --git a/libsrc/stdio/fread.c b/libsrc/stdio/fread.c
+index 67e0876d..453518e6 100644
+--- a/libsrc/stdio/fread.c
++++ b/libsrc/stdio/fread.c
+@@ -5,6 +5,14 @@
+ size_t fread(void *buffer, size_t size, size_t count, FILE *fp) {
+   if (!(fp->flag & FF_READ))
+     return 0;
+-  ssize_t result = (fp->iof->read)(fp, buffer, size * count);
+-  return result >= 0 ? result / size : 0;
++  size_t total = size * count, got = 0;
++  if (total > 0 && fp->unget_char != EOF) {
++    *(unsigned char*)buffer = fp->unget_char;
++    fp->unget_char = EOF;
++    got = 1;
++  }
++  ssize_t result = got < total ? (fp->iof->read)(fp, (char*)buffer + got, total - got) : 0;
++  if (result < 0)
++    result = 0;
++  return size > 0 ? (got + result) / size : 0;
+ }
+diff --git a/libsrc/stdio/vfprintf.c b/libsrc/stdio/vfprintf.c
+index e40bbea7..dd51d8c3 100644
+--- a/libsrc/stdio/vfprintf.c
++++ b/libsrc/stdio/vfprintf.c
+@@ -177,6 +177,50 @@ static char *put_fixed(char *p, long double x, int prec, bool alt) {
+   return p;
+ }
+ 
++// Appends `x` (1e18 <= x, finite) in full with `prec` zero decimals: such a double is an integer, mantissa * 2^k,
++// written exactly with a base 1e9 number doubled k times (at most 309 digits). Was %e (Lua: %.99f of 1e308).
++static char *put_bigfixed(char *p, long double x, int prec, bool alt) {
++  unsigned int limb[36] = {0};  // little endian, base 1e9
++  int n = 1, k = 0;
++  while (x >= 9007199254740992.0) {  // 2^53: exact halving
++    x /= 2;
++    ++k;
++  }
++  unsigned long long m = (unsigned long long)x;
++  limb[0] = (unsigned int)(m % 1000000000);
++  limb[1] = (unsigned int)(m / 1000000000 % 1000000000);
++  limb[2] = (unsigned int)(m / 1000000000 / 1000000000);
++  n = limb[2] ? 3 : limb[1] ? 2 : 1;
++  for (; k > 0; --k) {
++    unsigned int carry = 0;
++    for (int i = 0; i < n; ++i) {
++      unsigned int v = limb[i] * 2 + carry;
++      carry = v >= 1000000000;
++      limb[i] = carry ? v - 1000000000 : v;
++    }
++    if (carry)
++      limb[n++] = 1;
++  }
++  char *start = p;
++  for (int i = n - 1; i >= 0; --i) {
++    unsigned int v = limb[i];
++    for (int j = 8; j >= 0; --j, v /= 10)
++      p[j] = '0' + (char)(v % 10);
++    p += 9;
++  }
++  char *q = start;  // drop the leading zeros of the top limb
++  while (q < p - 1 && *q == '0')
++    ++q;
++  for (char *r = q; r < p; ++r)
++    start[r - q] = *r;
++  p -= q - start;
++  if (prec > 0 || alt)
++    *p++ = '.';
++  for (int i = prec > 300 ? 300 : prec; i > 0; --i)
++    *p++ = '0';
++  return p;
++}
++
+ // Splits x > 0 into m * 10^e with 1 <= m < 10.
+ static int decimal_exponent(long double *px) {
+   static const long double kPowers[] = {
+@@ -249,7 +293,7 @@ static char *strip_zeros(char *start, char *p) {
+ 
+ static int printflonum(FILE *fp, long double x, int conv, int width, int prec, bool sign,
+                        bool leftalign, char padding, bool alt) {
+-  char body[400];   // sign + up to 18 digits + '.' + at most 300 decimals + exponent
++  char body[640];   // sign + up to 309 digits + '.' + at most 300 decimals, or a shorter %e
+   char *p = body;
+   bool upper = conv == 'F' || conv == 'E' || conv == 'G';
+   bool neg = signbit(x);
+@@ -294,7 +338,7 @@ static int printflonum(FILE *fp, long double x, int conv, int width, int prec, b
+         p = strip_zeros(digits, p);
+     }
+   } else if (x >= 1e18) {
+-    p = put_scientific(p, x, prec < 0 ? 6 : prec, alt, upper, NULL);   // too big for the fixed path
++    p = put_bigfixed(p, x, prec < 0 ? 6 : prec, alt);
+   } else {
+     p = put_fixed(p, x, prec < 0 ? 6 : prec, alt);
+   }
+diff --git a/libsrc/stdlib/calloc.c b/libsrc/stdlib/calloc.c
+index 5b532447..87f99a22 100644
+--- a/libsrc/stdlib/calloc.c
++++ b/libsrc/stdlib/calloc.c
+@@ -2,6 +2,8 @@
+ #include "string.h"  // memset
+ 
+ void *calloc(size_t nmemb, size_t size) {
++  if (size != 0 && nmemb > (size_t)-1 / size)
++    return NULL;
+   size_t nbytes = nmemb * size;
+   void *adr = malloc(nbytes);
+   if (adr != NULL)
+diff --git a/libsrc/stdlib/malloc.c b/libsrc/stdlib/malloc.c
+index 898482eb..2974287f 100644
+--- a/libsrc/stdlib/malloc.c
++++ b/libsrc/stdlib/malloc.c
+@@ -1,73 +1,69 @@
+ #include "_malloc.h"
+ #include "stdlib.h"
++#include "string.h"  // memcpy
+ #include "unistd.h"  // for sbrk
+ 
+-// Memory allocator by Kernighan and Ritchie,
+-// The C programming Language, 2nd ed.  Section 8.7.
++// ringzero: size classes instead of Kernighan and Ritchie's allocator, whose free() walked the whole free list
++// (92% of a compile in cc.wasm, 99.6% of Lua). Two classes per power of two (16, 24, 32, 48, 64, ...), one free
++// list each: O(1) malloc and free, at most 1.5x the request plus an 8-byte header that holds the class.
++// shortcut: a freed block is reused only for its own class and the heap never shrinks, fine for a program run
+ 
+-#define PAGESIZE  (4096)
++#define NCLASS  56  // the last class is 3 GiB (size_t is 32 bits)
++static void *free_list[NCLASS];
+ 
+-static Header base = {.s={.ptr=&base, .size=0}};
+-static Header *freep = &base;
+-
+-void free(void *ap) {
+-  Header *bp, *p;
+-
+-  if (ap == 0)
+-    return;
+-
+-  bp = (Header*)ap - 1;
+-  for (p = freep; !(bp > p && bp < p->s.ptr); p = p->s.ptr)
+-    if (p >= p->s.ptr && (bp > p || bp < p->s.ptr))
+-      break;
+-  if (bp + bp->s.size == p->s.ptr) {
+-    bp->s.size += p->s.ptr->s.size;
+-    bp->s.ptr = p->s.ptr->s.ptr;
+-  } else
+-    bp->s.ptr = p->s.ptr;
+-  if (p + p->s.size == bp) {
+-    p->s.size += bp->s.size;
+-    p->s.ptr = bp->s.ptr;
+-  } else
+-    p->s.ptr = bp;
+-  freep = p;
++static size_t class_size(int c) {
++  return (size_t)((c & 1) ? 24 : 16) << (c >> 1);
+ }
+ 
+-static Header *morecore(size_t nu) {
+-  size_t size;
+-  char *p;
+-  Header *hp;
++static int size_class(size_t n) {
++  if (n > ((size_t)-1 >> 2))
++    return -1;
++  n += sizeof(Header);
++  int c = 0;
++  while (class_size(c) < n)
++    if (++c >= NCLASS)
++      return -1;
++  return c;
++}
+ 
+-  size = (nu * sizeof(Header) + (PAGESIZE - 1)) & -PAGESIZE;
+-  p = sbrk(size);
+-  if (p == (char*)-1)
+-    return 0;
+-  hp = (Header*)p;
+-  hp->s.size = size / sizeof(Header);
+-  free((void*)(hp + 1));
+-  return freep;
++void *malloc(size_t n) {
++  int c = size_class(n);
++  if (c < 0)
++    return NULL;
++  Header *h = free_list[c];
++  if (h != NULL) {
++    free_list[c] = h->s.ptr;
++  } else {
++    h = sbrk(class_size(c));
++    if (h == (void*)-1)
++      return NULL;
++  }
++  h->s.size = c;
++  return h + 1;
+ }
+ 
+-void *malloc(size_t nbytes) {
+-  Header *p, *prevp;
+-  size_t nunits;
++void free(void *ap) {
++  if (ap == NULL)
++    return;
++  Header *h = (Header*)ap - 1;
++  h->s.ptr = free_list[h->s.size];
++  free_list[h->s.size] = h;
++}
+ 
+-  nunits = (nbytes + sizeof(Header) - 1) / sizeof(Header) + 1;
+-  prevp = freep;
+-  for (p = prevp->s.ptr; ; prevp = p, p = p->s.ptr) {
+-    if (p->s.size >= nunits) {
+-      if (p->s.size == nunits)
+-        prevp->s.ptr = p->s.ptr;
+-      else {
+-        p->s.size -= nunits;
+-        p += p->s.size;
+-        p->s.size = nunits;
+-      }
+-      freep = prevp;
+-      return (void*)(p + 1);
+-    }
+-    if (p == freep)
+-      if ((p = morecore(nunits)) == 0)
+-        return 0;
++void *realloc(void *ap, size_t n) {
++  if (ap == NULL)
++    return malloc(n);
++  if (n == 0) {
++    free(ap);
++    return NULL;
++  }
++  size_t have = class_size(((Header*)ap - 1)->s.size) - sizeof(Header);
++  if (n <= have)
++    return ap;
++  void *p = malloc(n);
++  if (p != NULL) {
++    memcpy(p, ap, have);
++    free(ap);
+   }
++  return p;
+ }
+diff --git a/libsrc/stdlib/realloc.c b/libsrc/stdlib/realloc.c
+deleted file mode 100644
+index 7d7219c6..00000000
+--- a/libsrc/stdlib/realloc.c
++++ /dev/null
+@@ -1,22 +0,0 @@
+-#include "_malloc.h"
+-#include "stdlib.h"
+-#include "string.h"  // memcpy
+-
+-void *realloc(void *p, size_t size) {
+-  if (size <= 0) {
+-    free(p);
+-    return NULL;
+-  }
+-
+-  if (p == NULL)
+-    return malloc(size);
+-
+-  void *buf = malloc(size);
+-  if (buf != NULL) {
+-    Header *h = (Header *)p - 1;
+-    size_t s = (h->s.size - 1) * sizeof(Header);
+-    memcpy(buf, p, size > s ? s : size);
+-    free(p);
+-  }
+-  return buf;
+-}
+diff --git a/libsrc/stdlib/strtod.c b/libsrc/stdlib/strtod.c
+index 1f932d9a..2c75df26 100644
+--- a/libsrc/stdlib/strtod.c
++++ b/libsrc/stdlib/strtod.c
+@@ -102,17 +102,23 @@ static double strtod_hex(const char *p, const char **pp) {
+   double result = strtod_h(p, &p);
+   if (*p == '.') {
+     const char *q = p + 1;
+-    unsigned long long frac = strtod_h(q, &p);
+-    long order = p - q;
+-    result += frac * ipow(1.0f / 16, order);
++    if (isxdigit(*q)) {
++      unsigned long long frac = strtod_h(q, &p);
++      long order = p - q;
++      result += frac * ipow(1.0f / 16, order);
++    } else {
++      p = q;
++    }
+   }
+   if (tolower(*p) == 'p') {
+     const char *q = p + 1;
+     bool neg2 = _parse_sign(&q);
+-    double order = strtod_i(q, &p);
+-    if (q == p) {
+-      // Error.
++    const char *e = q;
++    double order = strtod_i(q, &e);
++    if (q == e) {
++      // No exponent digits: the 'p' is not part of the number.
+     } else {
++      p = e;
+       double k = ipow(2, order);
+       if (neg2)
+         result /= k;
+@@ -154,7 +160,8 @@ double strtod(const char *restrict p_, char **restrict pp) {
+ 
+   const char *op;
+   double result;
+-  if (p[0] == '0' && tolower(p[1]) == 'x') {
++  if (p[0] == '0' && tolower(p[1]) == 'x' &&
++      (isxdigit(p[2]) || (p[2] == '.' && isxdigit(p[3])))) {
+     op = p += 2;
+     result = strtod_hex(p, &p);
+   } else {
