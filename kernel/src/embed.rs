@@ -4,7 +4,7 @@
 // swap only between whole forward calls, on the BSP; outside with_embedder the 2B's context is always loaded, so
 // snap.rs, llm.rs and the agent never see the embedder's buffers, and the embedder never touches the 2B's KV,
 // DeltaNet state or llm::REC (its forward calls go to its own arena; pos 0 there clears no 2B state).
-use crate::engine::{ctx, g_ctx, matmul_set_fp16, model_init, transformer_forward};
+use crate::engine::{ctx, g_ctx, matmul_set_fp16, model_init, transformer_forward, transformer_prefill};
 use crate::{klog, llm, smp};
 
 // engine/constants.inc
@@ -27,6 +27,8 @@ type Ctx = [u64; 80];
 static mut CTX_2B: Ctx = [0; 80];
 static mut CTX_EMB: Ctx = [0; 80];
 static mut READY: bool = false;
+/// T174: prefill blocks inside the embedder's context; off when the boot check saw a difference from one token per pass
+static mut BATCHED: bool = true;
 static mut TOKS: [u32; MAX_TOK] = [0; MAX_TOK];
 static mut TEXT: crate::log::SBuf<8192> = crate::log::SBuf::new();
 
@@ -150,15 +152,25 @@ pub fn resume(job: u64, dim: usize, out: &mut [f32], mut stop: impl FnMut() -> b
     let t0 = smp::rdtsc();
     let toks = unsafe { &*core::ptr::addr_of!(TOKS) };
     let n = unsafe { N };
+    // T174: prefill blocks (as judge.rs); the last token always runs alone, since transformer_forward leaves its
+    // pre-norm hidden state in BUF_X and transformer_prefill with compute_logits 0 does not.
+    let b = if unsafe { BATCHED } { llm::prefill_block().max(1) as usize } else { 1 };
     let done = with_embedder(|| {
         let mut i = unsafe { NEXT };
         while i < n {
             if stop() {
                 break;
             }
-            unsafe { transformer_forward(toks[i], i as u64, 0) };
+            let c = if i + 1 == n { 1 } else { b.min(n - 1 - i) };
+            unsafe {
+                if c == 1 {
+                    transformer_forward(toks[i], i as u64, 0);
+                } else {
+                    transformer_prefill(toks[i..].as_ptr(), c as u64, i as u64, 0);
+                }
+            }
             crate::net::tick();
-            i += 1;
+            i += c;
         }
         unsafe { NEXT = i };
         if i < n {
@@ -181,15 +193,45 @@ pub fn resume(job: u64, dim: usize, out: &mut [f32], mut stop: impl FnMut() -> b
     Ok(Some(Info { n_tok: n, us: unsafe { BUSY_US }, raw_norm: raw_norm as f32 }))
 }
 
-/// Boot: one embedding through the context swap (the 2B's golden self-test runs after it).
+/// Boot: one embedding through the context swap (the 2B's golden self-test runs after it), then T174: fixed texts
+/// in prefill blocks and one token per pass; the vectors must match bit for bit, else the embedder stays per token.
 pub fn boot_check() {
     let mut v = [0.0f32; DIM];
     smp::park_phase(true);
     let r = embed("ringzero boots", false, DIM, &mut v);
-    smp::park_phase(false);
     match r {
         Ok(i) => klog!(b'I', "embed: boot check \"ringzero boots\": {} tok in {}.{:03} ms, v[0..4] = {:.4} {:.4} {:.4} {:.4}",
             i.n_tok, i.us / 1000, i.us % 1000, v[0], v[1], v[2], v[3]),
         Err(e) => klog!(b'E', "embed: boot check failed: {}", e),
     }
+    const T: [(&str, bool); 3] = [
+        ("ringzero boots", false),
+        ("how do I list the files in the tmp directory", true),
+        ("The kernel keeps a memory index of notes. Each entry is embedded with the small model next to the agent model \
+and searched by cosine and BM25. A query gets the instruction prefix, a document does not, and both end with the end \
+of text token whose hidden state is pooled.", false),
+    ];
+    let mut w = [0.0f32; DIM];
+    let mut all = true;
+    for (s, q) in T {
+        unsafe { BATCHED = true };
+        let a = embed(s, q, DIM, &mut v);
+        unsafe { BATCHED = false };
+        let b = embed(s, q, DIM, &mut w);
+        let (Ok(a), Ok(b)) = (a, b) else {
+            all = false;
+            continue;
+        };
+        let same = (0..DIM).all(|k| v[k].to_bits() == w[k].to_bits());
+        let maxd = (0..DIM).fold(0.0f32, |m, k| m.max((v[k] - w[k]).abs()));
+        let cos: f64 = (0..DIM).map(|k| v[k] as f64 * w[k] as f64).sum();
+        all &= same;
+        klog!(b'I', "embed: prefill check {} {} tok: batched {}.{:03} ms, per token {}.{:03} ms, max |diff| {:e}, cosine {:.9}, {}",
+            if q { "query" } else { "doc" }, a.n_tok, a.us / 1000, a.us % 1000, b.us / 1000, b.us % 1000, maxd, cos,
+            if same { "PASS" } else { "FAIL" });
+    }
+    smp::park_phase(false);
+    unsafe { BATCHED = all };
+    klog!(b'I', "embed: prefill check {} ({})", if all { "PASS" } else { "FAIL" },
+        if all { "batched prefill = one token per pass, bit for bit" } else { "embedder runs one token per pass" });
 }

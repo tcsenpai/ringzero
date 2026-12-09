@@ -137,6 +137,30 @@ the excluded `hlt` within one loop. The case the fix covers in normal use is a t
 embedding, the memory index search) before its GPU decode. `/proc/driver/nvidia/decode_stats` now shows both
 counters ("workers in hlt: N excluded + M parked"); that line was added after the windows and is not measured.
 
+## T174: embedder on the batched prefill
+
+`embed::resume` now runs the embedder's tokens through `transformer_prefill` in blocks of the prefill block size
+(32), like the judge does on its context. The last token always runs alone through `transformer_forward`: that call
+leaves the token's pre-norm hidden state in `BUF_X`, which the pooling reads, and a prefill pass with
+`compute_logits` 0 does not write it. Slicing for the idle indexer (`stop()` between passes) is kept, now between
+blocks. A boot check embeds three fixed texts (a 4-token doc, a 36-token query, a 59-token doc) both ways and
+compares the 1024 floats bit for bit (`embed: prefill check ... PASS`); on any difference the embedder stays one
+token per pass. The check costs about 0.8 s of boot.
+
+Same method as above (2B q8, `-smp 8`, BIOS), main vs this branch, 2 boots each, 5 queries x 3 per boot through
+`/embed -q` (32 to 34 tokens with the instruction prefix):
+
+| | main | T174 |
+|---|---:|---:|
+| query embedding, median (n=32) | 196 ms | 34 ms |
+| boot check, 36-token query, batched vs per token | | 47 to 49 ms vs 215 to 217 ms |
+| boot check, 59-token doc, batched vs per token | | 58 to 62 ms vs 347 to 360 ms |
+
+Exactness: max abs difference 0 on all three boot-check texts in every boot. The full `/embed -v` vectors of a query
+and a document print the same text on both ISOs. `/prefill` still gives kv+deltanet `0x59a85b34408e94fc`, logits
+`0xf5b49508f720238c`; SELFTEST PASS in every boot. Queries of 34 tokens take about 6 ms more than those of 33: the
+block of 1 left before the last token runs as a one-token forward.
+
 ## Limits
 
 - The decode default is VM-only; bare-metal numbers are missing.
