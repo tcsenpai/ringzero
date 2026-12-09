@@ -264,7 +264,8 @@ fn read(arg: &str) {
     let boot = agent::boot_key();
     let k = Key { boot, ctx: hw(boot, ids(&llm::rec()[root..base as usize])), doc: hw(FNV0, ids(&toks)), base, n: n as u64 };
     let file = format!("{}/{:016x}.bin", DIR, fnv(k.ctx, &k.doc.to_le_bytes()));
-    let cache = n >= MIN_TOK && fs::mounted() && crate::layout::pending().is_none();
+    // T169: the cache holds CPU engine state, which the GPU engine does not keep current
+    let cache = n >= MIN_TOK && fs::mounted() && crate::layout::pending().is_none() && !llm::gpu_on();
     let t0 = smp::rdtsc();
     let mut hit = None;
     if cache {
@@ -297,7 +298,7 @@ fn read(arg: &str) {
         let (s, ms) = secs(smp::tsc_to_us(t2 - t1));
         let mut why = String::from("not cached: ");
         if !cache {
-            why.push_str(if n < MIN_TOK { "shorter than 512 tokens" } else { "no disk, or the layout migration is pending" });
+            why.push_str(if n < MIN_TOK { "shorter than 512 tokens" } else { "no disk, the layout migration is pending, or the GPU engine runs the conversation" });
         } else {
             let need = file_bytes(k.n);
             why = match make_room(&file, need, &k, &p).and_then(|_| save(&file, &k, &p).map_err(String::from)) {

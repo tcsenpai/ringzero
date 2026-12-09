@@ -346,6 +346,9 @@ pub fn print_speed(s: &Stats) {
     } else if x.used {
         print!("  spec off, ids {:#x}", x.ids);
     }
+    if gpu_on() {
+        print!("  engine gpu"); // T169
+    }
     println!("{}", crate::console::sgr(crate::console::RESET));
 }
 
@@ -678,12 +681,38 @@ pub fn set_rng(r: u64) {
     unsafe { RNG = r };
 }
 
+/// T169: the GPU engine runs the agent context (/sys/module/nvidia/parameters/enable = Y, GPU=1 builds).
+pub fn gpu_on() -> bool {
+    #[cfg(feature = "gpu")]
+    return crate::gpu::active();
+    #[cfg(not(feature = "gpu"))]
+    false
+}
+
+/// A forward pass of the agent context (tokens already recorded in REC) on the GPU engine when it is on: true = done
+/// there, false = the caller runs it on the CPU. A GPU failure first rebuilds the CPU state of REC[..pos]
+/// (snap::cpu_resync), so the CPU goes on from the same point.
+fn gpu_fwd(t: &[u32], pos: u64, logits: bool) -> bool {
+    #[cfg(feature = "gpu")]
+    if gpu_on() {
+        if crate::gpu::ctx_forward(&rec()[..pos as usize], t, logits.then(logits_mut)) {
+            return true;
+        }
+        crate::snap::cpu_resync(pos);
+        smp::park_phase(true);
+    }
+    let _ = (t, pos, logits);
+    false
+}
+
 /// One forward pass of the agent context, recorded in REC.
 pub fn fwd(t: u32, pos: u64, logits: i32) {
     if let Some(r) = rec().get_mut(pos as usize) {
         *r = t;
     }
-    unsafe { transformer_forward(t, pos, logits) };
+    if !gpu_fwd(&[t], pos, logits != 0) {
+        unsafe { transformer_forward(t, pos, logits) };
+    }
     crate::net::tick(); // E8: once per decoded token, as upstream's token callback
 }
 
@@ -694,12 +723,15 @@ pub fn fwd_block(t: &[u32], pos: u64, logits: bool) {
             *r = x;
         }
     }
-    forward(t, pos, logits);
+    if !gpu_fwd(t, pos, logits) {
+        forward(t, pos, logits);
+    }
 }
 
 /// Feed tokens at *pos. Logits only for the last one. false = interrupted by Ctrl-C (state is partial).
 pub fn feed(toks: &[u32], pos: &mut u64) -> bool {
-    let step = prefill_block().max(4) as usize; // Ctrl-C checked every 4 tokens or every block
+    // Ctrl-C checked every 4 tokens or every block; on the GPU every 512 (one engine prefill call each)
+    let step = if gpu_on() { 512 } else { prefill_block().max(4) as usize };
     let mut i = 0;
     while i < toks.len() {
         if crate::shell::poll_intr() {
@@ -831,6 +863,9 @@ fn fwd_verify(t: &[u32], pos: u64, lg0: usize) {
 /// without the extra row (multi.rs), so the foreground's tokens do not change. false = no background row (the
 /// caller runs its own pass, the M4.8b code unchanged).
 fn pass_bg(t: &[u32], pos: u64, lg: Option<usize>) -> bool {
+    if gpu_on() {
+        return false; // T169: the foreground runs on the GPU, the background stream waits for idle time
+    }
     let Some((bs, bt, bp, want)) = crate::multi::bg_row() else { return false };
     let n = t.len();
     let mut rows = [(0usize, 0u32, 0u64); TODO_MAX + 1];
@@ -932,7 +967,8 @@ fn emit(t: u64, lpos: u64, n: &mut u64, max_tok: u64) -> Option<Stop> {
 /// in verified runs (see above); the emitted ids and the final state are the same as one token per pass.
 pub fn generate(pos: &mut u64, max_tok: u64) -> (Stop, u64) {
     let max_seq = ctx(CTX_MAX_SEQ);
-    let spec = unsafe { SPEC_ON && SPEC_OK };
+    // T169: no speculation on the GPU (a rejected draft needs the DeltaNet state copied back, which lives in VRAM)
+    let spec = unsafe { SPEC_ON && SPEC_OK } && !gpu_on();
     let kmax = unsafe { SPEC_K }.clamp(1, SPEC_ROWS - 1);
     *st() = SpecStats { used: true, on: spec, ids: FNV0, ..SPEC0 };
     let mut next = pick_next();

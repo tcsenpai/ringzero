@@ -67,7 +67,12 @@ pub fn save(why: &str) -> bool {
         return false;
     }
     let t0 = smp::rdtsc();
+    // T169: the image holds CPU engine state: with the GPU engine on, the point is restored (replayed) on the CPU
+    #[cfg(feature = "gpu")]
+    let gpu = crate::gpu::set_active(false);
     let r = snap::hib_save(PATH, key(), &extra());
+    #[cfg(feature = "gpu")]
+    crate::gpu::set_active(gpu);
     let us = smp::tsc_to_us(smp::rdtsc() - t0);
     let mut where_ = SBuf::<96>::new();
     snap::summary(&mut where_);

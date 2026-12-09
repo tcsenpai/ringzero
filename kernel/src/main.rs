@@ -418,7 +418,6 @@ extern "C" fn kmain() -> ! {
         #[cfg(feature = "gpu")]
         {
             gpu::check(); // T166: CPU vs GPU logits and greedy tokens, GPU decode speed
-            gpu::maybe_poweroff();
         }
         klog!(b'I', "agent: tool-call parser self-test {}", if agent::selftest() { "PASS" } else { "FAIL" });
         klog!(b'I', "agent: tool outcome self-test (output like NOT RUN or error is not a decline) {}",
@@ -432,6 +431,11 @@ extern "C" fn kmain() -> ! {
         gram::bench();
         klog!(b'I', "kbd:  PS/2 layout {} (change with '!kbd us|it')", kbd::layout());
         agent::init();
+        #[cfg(feature = "gpu")]
+        {
+            gpu::agent_check(); // T169: agent turns CPU vs GPU, and the fallback (kernel command line gpu.agentcheck)
+            gpu::maybe_poweroff();
+        }
         hib::boot(); // M4.7b: resume the hibernated conversation, if any
         agentd::booted();
         shell::run();

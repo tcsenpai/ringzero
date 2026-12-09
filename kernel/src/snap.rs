@@ -413,14 +413,20 @@ fn save(parent: u16, pos: u64) -> Option<u16> {
     let t0 = smp::rdtsc();
     let base = if parent == NIL { 0 } else { nd(parent).pos };
     let kc = kv_chunks(pos - base);
-    if !make_room(kc + r_chunks()) {
+    // T169: on the GPU the live CPU state is not this point's: the node keeps its token ids (in the rows' chunks)
+    // and no R, like a thinned one, so a CPU restore replays it
+    let rc = if llm::gpu_on() { 0 } else { r_chunks() };
+    if !make_room(kc + rc) {
         return None;
     }
     let slot = free_slot()?;
     let kv = alloc(kc)?;
-    let Some(r) = alloc(r_chunks()) else {
-        free_list(kv);
-        return None;
+    let r = if rc == 0 { NIL } else {
+        let Some(r) = alloc(rc) else {
+            free_list(kv);
+            return None;
+        };
+        r
     };
     let s = st();
     s.next_id += 1;
@@ -428,12 +434,14 @@ fn save(parent: u16, pos: u64) -> Option<u16> {
     q_of(slot).clear();
     a_of(slot).clear();
     fx_of(slot).clear();
-    let bytes = copy_rows(slot, true) + r_bytes() as u64;
-    copy_r(r, true);
+    let bytes = copy_rows(slot, true) + (rc * CHUNK).min(r_bytes()) as u64;
+    if r != NIL {
+        copy_r(r, true);
+    }
     (s.save_us, s.save_bytes) = (smp::tsc_to_us(smp::rdtsc() - t0), bytes);
     let mut l = SBuf::<128>::new();
-    let _ = write!(l, "snap: saved #{} rows {}..{} + R, {} KiB copied in {} us, {} chunks", s.next_id - 1, base, pos,
-        bytes >> 10, s.save_us, kc + r_chunks());
+    let _ = write!(l, "snap: saved #{} rows {}..{}{}, {} KiB copied in {} us, {} chunks", s.next_id - 1, base, pos,
+        if r != NIL { " + R" } else { " (GPU engine: token ids, no R)" }, bytes >> 10, s.save_us, kc + rc);
     crate::log::record(b'A', l.as_str());
     Some(slot)
 }
@@ -464,7 +472,8 @@ fn restore(t: u16) -> bool {
     copy_r(nd(a).r, false);
     bytes += r_bytes() as u64;
     s.live = t;
-    if a != t {
+    // T169: on the GPU no replay: the GPU engine prefills the restored token ids again at its next step
+    if a != t && !llm::gpu_on() {
         let (from, to) = (nd(a).pos, nd(t).pos);
         println!("[snap] #{} was thinned: replaying {} tokens from #{} (about {} s, Ctrl-C stops)", nd(t).id, to - from, nd(a).id, (to - from) / 200 + 1);
         smp::park_phase(true);
@@ -499,6 +508,12 @@ fn restore(t: u16) -> bool {
                 copy_r(r, true);
                 nd(t).r = r; // restorable again
             }
+        }
+        // T169: rows saved while the GPU engine ran are not the CPU's; the replayed ones are
+        let mut n = t;
+        while n != a {
+            copy_rows(n, true);
+            n = nd(n).parent;
         }
     }
     s.pos = nd(t).pos;
@@ -991,6 +1006,19 @@ pub fn ensure_live() -> u64 {
     }
     st().pos
 }
+/// T169: the GPU engine failed in the middle of a step: make the CPU engine's live state that of the token history
+/// REC[..pos] (the live point by restore, which replays the turns saved on the GPU, then this turn's tokens).
+pub fn cpu_resync(pos: u64) {
+    let s = st();
+    let (l, rng) = (s.live, unsafe { llm::RNG });
+    let from = if l != NIL && nd(l).pos <= pos && restore(l) { nd(l).pos } else { 0 };
+    println!("[gpu] engine failed: the CPU engine takes over, {} tokens replayed from ctx {}", pos - from, from);
+    smp::park_phase(true);
+    llm::forward(&llm::rec()[from as usize..pos as usize], from, false);
+    smp::park_phase(false);
+    llm::set_rng(rng); // restore() set the point's RNG: this turn's sampling goes on unchanged
+}
+
 /// Ctrl-C or an interrupted compaction: back to the current point (R only when the rows are intact).
 pub fn rollback() -> u64 {
     restore(st().cur);

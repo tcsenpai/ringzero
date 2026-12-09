@@ -9,7 +9,8 @@
 // Kernel command line (limine.conf `cmdline:`): gpu=off skips all, gpu=probe stops after the probe,
 // gpu.poweroff powers off after the boot check (test windows). Every GPU wait in the upstream code is bounded
 // (TSC or loop counts); a failure prints why and the CPU engine stays the only engine.
-// Out of scope here: snapshots, hibernation and chat sessions on the GPU (the agent keeps using the CPU engine).
+// T169: with the switch on, the agent context (turns, conversations, snapshot restores) runs here too, by re-prefill
+// from the token history (ctx_forward); no state is copied out of VRAM.
 use crate::{klog, llm, mem, smp};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -286,9 +287,13 @@ unsafe fn entry<F: Copy>(h: usize) -> F {
     unsafe { core::mem::transmute_copy(&p) }
 }
 
-/// llm_ops slot (hal/llm_ops.inc): 0 reset, 24 prefill(ids, n), 32 greedy_head() -> id, 40 decode_step(id) -> id
+/// llm_ops slot (hal/llm_ops.inc): 0 reset, 24 prefill(ids, n) at the engine's position, 32 greedy_head() -> id,
+/// 40 decode_step(id) -> id
 fn op(slot: u64, a0: u64, a1: u64) -> Option<u64> {
     unsafe {
+        if slot == 0 {
+            GPOS = 0; // the agent context copy (ctx_forward) is gone
+        }
         let base = BASE;
         let f = *((base + off(28) + slot) as *const u64);
         let r = entry::<extern "C" fn(u64, u64, u64) -> u64>(16)(f, a0, a1);
@@ -302,7 +307,8 @@ pub fn ready() -> bool {
 
 // ---- the engine interface for llm.rs (prefill(tokens) -> logits, decode(token) -> logits) ----
 
-/// /sys/module/nvidia/parameters/enable: Y routes llm.rs single-turn generation (/gen, the bench) to the GPU.
+/// /sys/module/nvidia/parameters/enable: Y routes llm.rs single-turn generation (/gen, the bench) and the agent
+/// context (T169) to the GPU.
 /// Off at boot: the golden self-test and the boot bench stay the CPU engine's.
 static mut ENABLED: bool = false;
 /// sysmem buffer (GPU-mapped, va == pa) the logits are copied into after each step
@@ -326,8 +332,16 @@ pub fn param_write(data: &[u8]) -> Result<(), &'static str> {
     if on && !ready() {
         return Err("no GPU engine (see /proc/driver/nvidia/information)");
     }
+    if unsafe { ENABLED } && !on {
+        crate::snap::invalidate(); // T169: the CPU state is behind the GPU's: the next turn restores it (snap.rs)
+    }
     unsafe { ENABLED = on };
     Ok(())
+}
+
+/// Set the switch without checks or side effects (hibernation saves the CPU state with the GPU off). Returns the old value.
+pub fn set_active(on: bool) -> bool {
+    unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(ENABLED), on && READY) }
 }
 
 fn vocab() -> usize {
@@ -371,6 +385,57 @@ pub fn prefill(t: &[u32], dst: &mut [f32]) -> bool {
 pub fn decode(x: u32, dst: &mut [f32]) -> bool {
     let ok = op(40, x as u64, 0).is_some() && fetch_logits(dst);
     ok || fail("decode")
+}
+
+// ---- T169: the agent context on the GPU ----
+// The GPU's KV and DeltaNet state hold the tokens GREC[..GPOS] at positions 0..GPOS. No state is copied out of
+// VRAM: when the agent's token history (llm::rec) no longer starts with GREC[..GPOS] (a snapshot restore, /undo,
+// a new conversation, /gen), the GPU state is rebuilt by prefilling the history again from position 0.
+
+static mut GREC: [u32; llm::CTX_LEN as usize] = [0; llm::CTX_LEN as usize];
+static mut GPOS: usize = 0;
+/// agent_check's fault injection: the ctx_forward call that brings this to 0 fails as an engine failure would.
+static mut FAIL_IN: u32 = 0;
+
+/// Tokens `t` at position `hist.len()` of the agent context, `hist` being the tokens before them; logits of the
+/// last one into `dst` when given. false = the engine failed: the switch is off, the caller goes on on the CPU.
+pub fn ctx_forward(hist: &[u32], t: &[u32], dst: Option<&mut [f32]>) -> bool {
+    let (g, pos) = unsafe { (&mut *core::ptr::addr_of_mut!(GREC), hist.len()) };
+    let mut gp = unsafe { GPOS };
+    let injected = unsafe { FAIL_IN > 0 && { FAIL_IN -= 1; FAIL_IN == 0 } };
+    let ok = !injected && (|| {
+        if gp > pos || g[..gp] != hist[..gp] {
+            op(0, 0, 0)?;
+            gp = 0;
+        }
+        if gp < pos {
+            let t0 = smp::rdtsc();
+            op(24, hist[gp..].as_ptr() as u64, (pos - gp) as u64)?;
+            klog!(b'I', "gpu: agent context {} {} tokens ({}..{}) in {} ms", if gp == 0 { "re-prefill" } else { "catch-up" },
+                pos - gp, gp, pos, smp::tsc_to_us(smp::rdtsc() - t0) / 1000);
+            g[gp..pos].copy_from_slice(&hist[gp..]);
+            unsafe { GPOS = pos };
+        }
+        unsafe { GPOS = 0 }; // until this step is complete
+        match dst {
+            Some(d) if t.len() == 1 => {
+                op(40, t[0] as u64, 0)?;
+                fetch_logits(d).then_some(())?;
+            }
+            Some(d) => {
+                op(24, t.as_ptr() as u64, t.len() as u64)?;
+                op(32, 0, 0)?;
+                fetch_logits(d).then_some(())?;
+            }
+            None => {
+                op(24, t.as_ptr() as u64, t.len() as u64)?;
+            }
+        }
+        g[pos..pos + t.len()].copy_from_slice(t);
+        unsafe { GPOS = pos + t.len() };
+        Some(())
+    })().is_some();
+    ok || fail(if injected { "agent context step (injected failure)" } else { "agent context step" })
 }
 
 /// The boot check of the done criteria: per prompt, the prefill logits of the CPU engine and the GPU engine
@@ -534,6 +599,89 @@ pub fn check() {
         worst_dec as u64, ((worst_dec - worst_dec as u64 as f64) * 1e6) as u64, ties, PROMPTS.len(),
         TIE as u64, (TIE * 100.0) as u64 % 100);
     set_state(if pass && ok { "GSP-RM up, Qwen3.5 GPU engine ready, boot check PASS" } else { "GSP-RM up, GPU engine ready, boot check FAIL" });
+}
+
+/// T169 boot check of agent turns (kernel command line `gpu.agentcheck`, after agent::init): each conversation
+/// runs from a fresh start three times: on the CPU engine, on the GPU engine, and on the GPU engine with an engine
+/// failure injected in its last turn (the turn must finish on the CPU). Reported: the context token ids after the
+/// boot prefix (tool calls, tool results, answers) CPU vs GPU, turn times, and for the failure run that the CPU
+/// state equals a CPU replay of the same ids from the boot prefix (KV + DeltaNet hash).
+pub fn agent_check() {
+    if !ready() || !cmdline_has("gpu.agentcheck") {
+        return;
+    }
+    const CONV: [&[&str]; 3] = [
+        &["What is 17 times 23? Answer with the number only."],
+        &["Which kernel version does this machine run?", "Say that again in one short sentence."],
+        &["How many CPUs does this machine have?"],
+    ];
+    let slot = unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(crate::agentd::SLOT_BUDGET), 0) }; // no recall: same prompts
+    let root = crate::snap::root_pos() as usize;
+    let (mut pass, mut same_tok, mut all_tok, mut same_conv) = (true, 0usize, 0usize, 0usize);
+    let ms = |us: u64| us / 1000;
+    for conv in CONV {
+        let mut ids: [Vec<u32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut times: [Vec<u64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut fell_back = false;
+        for mode in 0..3 {
+            set_active(mode > 0);
+            crate::agent::reset();
+            for (k, q) in conv.iter().enumerate() {
+                if mode == 2 && k == conv.len() - 1 {
+                    unsafe { FAIL_IN = 8 }; // the 8th engine step of this turn fails
+                }
+                klog!(b'I', "gpu: agent check [{}] turn {}: {}", ["cpu", "gpu", "gpu+fail"][mode], k + 1, q);
+                let t0 = smp::rdtsc();
+                crate::agent::ask(q);
+                times[mode].push(smp::tsc_to_us(smp::rdtsc() - t0));
+            }
+            if mode == 2 {
+                fell_back = unsafe { FAIL_IN } == 0 && !active();
+                unsafe { FAIL_IN = 0 };
+            }
+            let p = crate::snap::pos() as usize;
+            ids[mode] = llm::rec()[root..p].to_vec();
+        }
+        set_active(false);
+        // the failure run's CPU state against a CPU replay of its ids from the boot prefix
+        let p = root + ids[2].len();
+        let h_fb = llm::state_hash(p as u64).0;
+        crate::snap::restore_root();
+        smp::park_phase(true);
+        llm::forward(&ids[2], root as u64, false);
+        smp::park_phase(false);
+        let h_ref = llm::state_hash(p as u64).0;
+        crate::snap::invalidate(); // the live state is ahead of the root now
+        let same = ids[0].iter().zip(&ids[1]).take_while(|(a, b)| a == b).count();
+        // at the first difference: the CPU engine's top-2 logit gap and the rank of the GPU's token in its logits
+        if same < ids[0].len().min(ids[1].len()) {
+            crate::snap::restore_root();
+            smp::park_phase(true);
+            llm::forward(&ids[0][..same], root as u64, true);
+            smp::park_phase(false);
+            let l = llm::logits();
+            let gap = top2_gap(l);
+            let rank = l.iter().filter(|&&x| x > l[ids[1][same] as usize]).count() + 1;
+            crate::snap::invalidate();
+            klog!(b'I', "gpu: agent check first difference at context token {}: cpu {} gpu {}, CPU top-2 gap {}.{:03}, the GPU's token is the CPU's #{}",
+                same, ids[0][same], ids[1][same], gap as u64, ((gap - gap as u64 as f32) * 1000.0) as u64, rank);
+        }
+        let n = ids[0].len().max(ids[1].len());
+        (same_tok, all_tok) = (same_tok + same, all_tok + n);
+        same_conv += (ids[0] == ids[1]) as usize;
+        let fb_ok = fell_back && h_fb == h_ref;
+        pass &= fb_ok;
+        let t = |m: usize| times[m].iter().map(|&u| ms(u)).collect::<Vec<_>>();
+        klog!(b'I', "gpu: agent check {:?}: context ids cpu {} gpu {}, {} ({} same before the first difference); turn ms cpu {:?} gpu {:?}",
+            conv[0], ids[0].len(), ids[1].len(), if ids[0] == ids[1] { "identical" } else { "DIFFER" }, same, t(0), t(1));
+        klog!(b'I', "gpu: agent check fallback: injected failure {}, turn ms {:?}, CPU state {} a CPU replay of its {} ids (fnv {:#x} / {:#x})",
+            if fell_back { "taken over by the CPU" } else { "NOT taken" }, t(2), if h_fb == h_ref { "equals" } else { "DIFFERS from" },
+            ids[2].len(), h_fb, h_ref);
+    }
+    unsafe { crate::agentd::SLOT_BUDGET = slot };
+    crate::agent::reset();
+    klog!(b'I', "GPU AGENT CHECK {} ({} of {} conversations identical CPU vs GPU, {} of {} context tokens identical before the first difference; fallback {})",
+        if pass { "PASS" } else { "FAIL" }, same_conv, CONV.len(), same_tok, all_tok, if pass { "ok" } else { "FAILED" });
 }
 
 /// A CPU top-2 logit gap below this is a near tie: the GPU's numerics (FP16 activations, IMMA INT8) may pick the other.

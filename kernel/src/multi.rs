@@ -189,6 +189,9 @@ pub fn bg() -> Option<&'static mut Bg> {
 
 /// Fork the agent's context at pos into slot 1 and queue the instruction; max = tokens to generate at most.
 pub fn bg_start(pos: u64, input: Vec<u32>, max: u64) -> Result<(), &'static str> {
+    if crate::llm::gpu_on() {
+        return Err("the GPU engine holds the conversation (the CPU state to fork is not current)"); // T169
+    }
     if pos + input.len() as u64 + max + 8 >= SLOT_CAP {
         return Err("the conversation does not fit in an extra stream");
     }
