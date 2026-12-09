@@ -302,12 +302,14 @@ WASI (M5b): programs compiled to `wasm32-wasip1` run from the disk on [wasmi](ht
 volume. `!wasm PATH|NAME [ARGS...] [< FILE]` (`!run` is the same command) runs one: a bare NAME is
 `/bin/NAME.wasm`, else the uutils coreutils tool NAME (`!run ls -l /` runs `coreutils.wasm` with argv[0] `ls`);
 `"..."` keeps spaces in an argument, `< FILE` is stdin (without it stdin is at end of file). The program sees `/`
-as its preopened directory (fd 3, cwd `/`): `..` above `/` is refused, `/var/lib/ringzero` (ringzero's data) is
+as its preopened directory (fd 3, cwd `/`; T184: fd 4 is the same directory as `.`, for libcs without a cwd of
+their own): `..` above `/` is refused, `/var/lib/ringzero` (ringzero's data) is
 read-only (EACCES), the virtual /proc, /sys and /etc files EROFS, and /dev holds the devices (file tree above).
 stdout and stderr go to the console; each run is a fresh instance and ends with a status line (exit code, time,
 fuel, memory). The memory cap is 256 MiB per instance (`RINGZERO_WASM_MIB=512 make iso` for another), the time
 budget 60 s at the shell and 10 s for the agent, and Ctrl-C stops a program (checked every 10 M fuel, about
-10 ms). WASI calls not implemented (sockets, links) return ENOSYS, logged once per run. The agent has a
+10 ms). WASI calls not implemented (sockets, links) return ENOSYS, logged once per run. A file unlinked while
+open (`tmpfile()`) keeps its data for the open fds and is deleted at the last close or the end of the run. The agent has a
 `run_wasm(path, args)` tool with the captured output (6 KiB cap) and the status line. `make wasm-apps` builds
 or fetches the test programs (rztest, uutils coreutils, ripgrep, QuickJS-ng) and copies them to `/bin` on the
 disk with mtools. Speed: about 10x slower than native on a CPU bench. Results:
@@ -323,6 +325,14 @@ escapes). Waiting for input does not count against the 60 s budget. The agent se
 the result. Open files keep their FAT handle for the run (sqlite's random I/O), the kernel heap is 192 MiB
 (`RINGZERO_HEAP_MIB`) and a run that drives it low is stopped instead of the kernel. Copy-paste demos:
 [docs/DEMOS.md](docs/DEMOS.md); results: [docs/M8_RESULT.md](docs/M8_RESULT.md).
+
+C compiler (T184): `make xcc` builds [XCC](https://github.com/tyfkda/xcc)'s wcc at a pinned commit
+(`tools/xcc.sh`) as a WASI program and puts it on the disk as `/bin/cc.wasm`, with its headers in `/usr/include`,
+its libc in `/usr/lib` and its license in `/usr/share/licenses/xcc`. `!run cc -o /t/hello.wasm /t/hello.c`, then
+`!run /t/hello.wasm`; one file per run (no make), objects with `-c`. hello.c takes about 0.6 s. XCC's own wasm test
+suite passes 201 of 203 on ringzero (201 under wasmtime on the host); setjmp/longjmp do not work (wcc emits
+WebAssembly exception instructions, which wasmi cannot run). cc.wasm also builds itself on ringzero (133 s).
+Results: [docs/research/XCC.md](docs/research/XCC.md).
 
 Network (E8, client only): a virtio-net NIC (QEMU `-netdev user,id=net0 -device virtio-net-pci,netdev=net0`, on in
 every `make run-*`; `NET=` runs without one) under [smoltcp](https://github.com/smoltcp-rs/smoltcp) 0.14: IPv4 by
@@ -465,6 +475,7 @@ make model               # Qwen/Qwen3.5-2B (~4.5 GB) -> models/qwen35-2b-q8_0-v3
 make iso                 # kernel + Limine + both models -> build/ringzero.iso
 make disk                # build/disk.img, 512 MiB FAT32 (mkfs.vfat, mtools fallback); never overwrites it
 make wasm-apps           # WASI programs -> build/wasm -> /bin on the disk (guest stopped; keeps every other file)
+make xcc                 # the C compiler (XCC's wcc) -> build/xcc -> /bin/cc.wasm, /usr/include, /usr/lib on the disk
 make run-remote          # then: nc HOST 4555 (serial shell, prompt ringzero[main]>), VNC HOST:5901 (password ringzero)
 make run-local           # or: the same VM in a QEMU window on the box's desktop (own disk build/disk-local.img)
 ```
@@ -735,6 +746,7 @@ Versions are 0.1.N (`kernel/Cargo.toml`: the banner, `/proc/version` and `/etc/o
 | `kernel/src/hib.rs` | hibernation: /hibernate, poweroff hook, resume at boot (image format in snap.rs) (M4.7b) |
 | `kernel/src/wasm.rs` | WASI runtime (M5b): `!wasm`/`!run`, `run_wasm`, wasmi engine per run, fuel slices (budget, Ctrl-C), WASI preview1 host functions over fs.rs; the wasm memory slot is in `mem.rs` |
 | `tools/wasm_apps.sh`, `tools/wasm/rztest/`, `tools/wasm/gspanel/`, `tools/wasm/gsclock/` | `make wasm-apps`: builds rztest (our WASI checks, also `bench`, `loop`, `mem`, `escape`), gspanel (T76b: the GUI's events and files panels through /dev/gs), gsclock (T76c: an app tab through /dev/gs/new), uutils coreutils and ripgrep for wasm32-wasip1, fetches QuickJS-ng's `qjs-wasi.wasm` |
+| `tools/xcc.sh`, `tools/xcc_tests.py` | T184: `make xcc` (XCC at a pinned commit, cc.wasm, headers, libc, license as disk content); XCC's wasm test suite recorded under wasmtime, replayed on ringzero and compared, and the self-host commands |
 | `tools/wasm/c/`, `tools/demo/`, `tools/m8test.py` | M8: setjmp/longjmp over Binaryen's Asyncify (`setjmp.h`, `rzsjlj.c`) and libc stubs (`nosys.c`) for the C programs; the `/demo` inputs of docs/DEMOS.md; a boot test that types steps when a regex matches (REPLs, the editor) |
 | `kernel/src/upy.rs`, `kernel/upy/` | MicroPython (M5): Rust side (`!py`, `run_code`, budget, stdout capture); C glue, mini libc headers, `mpconfigport.h`; `make upy` fetches MicroPython and generates the embed package into `build/upy/`, `build.rs` compiles it |
 | `kernel/` | Rust kernel crate (`x86_64-unknown-none`, higher-half linker script, `build.rs` assembles the engine) |
@@ -801,6 +813,7 @@ so GPL-2.0-only Linux driver code stays borrowable.
 | Lua (lua.org) | 5.4.8 | MIT | `/bin/lua.wasm` |
 | CPython wasm32-wasip1 build (brettcannon/cpython-wasi-build release, python.wasm + `lib/python3.15`) | 3.15.2 (wasi-sdk 33) | PSF-2.0 (bundled expat MIT, libmpdec BSD-2-Clause, HACL* MIT) | `/bin/python3.wasm`, `/lib/python3.15` |
 | wasi-sdk (clang + wasi-libc, build tool; wasi-libc is linked into sqlite3 and lua) | 34 | Apache-2.0 WITH LLVM-exception; wasi-libc MIT + Apache-2.0 (musl parts MIT) | C programs for WASI |
+| XCC (`make xcc`: fetched at a pinned commit by `tools/xcc.sh`, built on the host, not vendored, on the disk only with its license in `/usr/share/licenses/xcc`) | commit 761375d (wcc 0.1.13) | MIT | `/bin/cc.wasm`, `/usr/include`, `/usr/lib/wlibc.a`, `/usr/lib/wcrt0.a` |
 | Binaryen `wasm-opt` (build tool only) | version_133 | Apache-2.0 | Asyncify pass for lua's setjmp/longjmp |
 | `huggingface_hub` (`hf` CLI via uvx, not vendored), `numpy` (exporter, via uv) | latest | Apache-2.0, BSD-3-Clause | `make model` |
 | Qwen3.5-2B weights (Qwen, downloaded by `make model`, not vendored) | Qwen/Qwen3.5-2B | Apache-2.0 | system agent (default) |

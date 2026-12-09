@@ -63,7 +63,8 @@ ringzero[main]> count the lines of /demo/stats.py with wc
 - **Unsure calls ask first.** Each tool call shows how sure the model was; unsure ones that write (a file, a folder, a setting, a fact) ask.
 - **Real software.** python3 (CPython 3.15), sqlite3, jq, Lua, QuickJS, ripgrep, the coreutils and a text
   editor run from `/bin` in a WASI sandbox, from the shell and for the agent. MicroPython is built in for quick
-  one-liners (`!py 17*23`).
+  one-liners (`!py 17*23`). `make xcc` adds a C compiler: `!run cc -o /hello.wasm /hello.c` builds a program
+  that `!run /hello.wasm` runs.
 - **A Unix-like file tree.** `/proc` (cpuinfo, meminfo, uptime, devices, kmsg), `/sys` (disk, PCI devices, cores and
   their topology, the engine's thread counts, `power/state`), `/dev` (null, zero, urandom, the disk), `/etc` (hostname, os-release) and `/tmp` work the same
   from the shell, for the agent and for programs; `echo disk > /sys/power/state` hibernates. ringzero's own data
@@ -202,7 +203,8 @@ Programs on the data disk (fetched or built by `make wasm-apps`, not shipped in 
 [jaq](https://github.com/01mf02/jaq), [SQLite](https://sqlite.org), [Lua](https://www.lua.org),
 [CPython](https://www.python.org) (WASI build by [brettcannon/cpython-wasi-build](https://github.com/brettcannon/cpython-wasi-build)),
 [QuickJS-ng](https://github.com/quickjs-ng/quickjs), [kibi](https://github.com/ilai-deutel/kibi); built with
-[wasi-sdk](https://github.com/WebAssembly/wasi-sdk) and [Binaryen](https://github.com/WebAssembly/binaryen).
+[wasi-sdk](https://github.com/WebAssembly/wasi-sdk) and [Binaryen](https://github.com/WebAssembly/binaryen). The C compiler (`make xcc`) is
+[XCC](https://github.com/tyfkda/xcc) by tyfkda, MIT.
 
 Models (downloaded by `make model`, not shipped): [Qwen3.5-2B and Qwen3.5-4B](https://huggingface.co/Qwen),
 [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) by the Qwen team, Apache-2.0.

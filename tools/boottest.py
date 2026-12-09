@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """boottest.py ISO bios|uefi OUTDIR [SMP] [CMD ...] : boot ISO in QEMU/KVM headless (guest RAM MEM=6G, the
 default since the embedder), log serial with host timestamps, type each CMD at the ringzero prompt (one per prompt), stop at the prompt after the
-last CMD ("CMD ^C3" sends Ctrl-C 3 s after CMD, "WAIT N" sends nothing for N s; CONFIRM=n answers y/N questions no) (or at PANIC/EXCEPTION/M0 FAIL, or 900 s), save a screenshot as PNG. DISK=build/disk.img attaches a
+last CMD ("CMD ^C3" sends Ctrl-C 3 s after CMD, "WAIT N" sends nothing for N s; CONFIRM=n answers y/N questions no) (or at PANIC/EXCEPTION/M0 FAIL, or TIMEOUT s, default 900), save a screenshot as PNG. DISK=build/disk.img attaches a
 virtio-blk data disk like the make run targets. NET=1 adds a virtio-net NIC (QEMU user networking, as make run).
 T76c: these items run right after the item before them, without waiting for a prompt (for a program that is running):
 "MON CMD" a QEMU monitor command (sendkey f4, mouse_move 5 5, ...), "SLEEP N", "SHOT NAME" a screenshot NAME.png,
