@@ -269,6 +269,36 @@ static SPLIT: spin::Mutex<()> = spin::Mutex::new(());
 /// other address maps as before and only the stack's owner touches the guard.
 pub fn unmap_page(va: u64) -> bool {
     let _l = SPLIT.lock();
+    let Some(e) = leaf_4k(va) else { return false };
+    unsafe {
+        e.write_volatile(e.read_volatile() & !1);
+        asm!("invlpg [{}]", in(reg) va, options(nostack));
+    }
+    true
+}
+
+/// T190 spike: W^X for wasmtime's code (wt.rs): the 4 KiB pages of [va, va+len) read-only and executable (exec), or
+/// writable again (!exec, before the heap reuses them). Large pages are split like unmap_page. BSP only: other CPUs
+/// may keep a stale writable TLB entry, harmless since they never write or run wasm code.
+#[cfg(feature = "wasmtime")]
+pub fn protect(va: u64, len: u64, exec: bool) -> bool {
+    let _l = SPLIT.lock();
+    let mut a = va & !0xfff;
+    while a < va + len {
+        let Some(e) = leaf_4k(a) else { return false };
+        unsafe {
+            let v = e.read_volatile();
+            e.write_volatile(if exec { v & !(2 | 1 << 63) } else { v | 2 });
+            asm!("invlpg [{}]", in(reg) a, options(nostack));
+        }
+        a += 4096;
+    }
+    true
+}
+
+/// The 4 KiB page-table entry that maps `va`, splitting a 1 GiB or 2 MiB page around it into a table of the same
+/// mappings one level down; None if `va` is not mapped. Caller holds SPLIT.
+fn leaf_4k(va: u64) -> Option<*mut u64> {
     let hhdm = HHDM.load(Relaxed);
     let mut t: u64;
     unsafe { asm!("mov {}, cr3", out(reg) t, options(nomem, nostack)) };
@@ -277,14 +307,10 @@ pub fn unmap_page(va: u64) -> bool {
         let e = (hhdm + t + ((va >> shift) & 511) * 8) as *mut u64;
         let v = unsafe { e.read_volatile() };
         if v & 1 == 0 {
-            return false;
+            return None;
         }
         if shift == 12 {
-            unsafe {
-                e.write_volatile(v & !1);
-                asm!("invlpg [{}]", in(reg) va, options(nostack));
-            }
-            return true;
+            return Some(e);
         }
         if shift < 39 && v & 0x80 != 0 {
             // large page: same flags on 512 smaller ones (PAT moves from bit 12 to bit 7 on a 4 KiB entry)
@@ -301,7 +327,7 @@ pub fn unmap_page(va: u64) -> bool {
         }
         t = v & ADDR;
     }
-    false
+    None
 }
 
 /// Size of the page that maps `va` (4096, 2 MiB or 1 GiB), 0 if unmapped. Walks CR3 through the HHDM.

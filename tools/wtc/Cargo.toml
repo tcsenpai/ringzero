@@ -1,0 +1,11 @@
+[package]
+name = "wtc"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# T190 spike: precompiles wasm32-wasip1 modules to .cwasm for the kernel's Wasmtime (same version as kernel/Cargo.toml)
+[dependencies]
+wasmtime = { version = "=44.0.3", default-features = false, features = ["runtime", "cranelift", "std"] }
+
+[workspace]

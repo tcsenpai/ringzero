@@ -118,6 +118,10 @@ GPU_DIR := $(abspath $(BUILD)/gpu)
 GPU_PRE := bash gpu/build.sh $(GPU_DIR) $(NVIDIA_SRC) &&
 GPU_FEATURES := --features gpu
 endif
+# T190 spike: WASMTIME=1 adds the Wasmtime AOT runner (`!wt PATH.cwasm`, modules from tools/wtc)
+ifeq ($(WASMTIME),1)
+GPU_FEATURES += --features wasmtime
+endif
 kernel: upy
 	$(GPU_PRE) cd kernel && RINGZERO_GPU_DIR="$(GPU_DIR)" RINGZERO_EDITION="$(EDITION)" RINGZERO_MANVEC="$(MANVEC_PATH)" RINGZERO_CONF_ASK="$(CONF_ASK)" RINGZERO_ROUNDS="$(ROUNDS)" RINGZERO_LAYOUT_STOP="$(LAYOUT_STOP)" RINGZERO_FAULTTEST="$(FAULTTEST)" cargo build --release -j 8 $(GPU_FEATURES)
 

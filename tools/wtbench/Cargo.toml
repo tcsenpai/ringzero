@@ -1,0 +1,12 @@
+[package]
+name = "wtbench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# T190 spike: a CoreMark-like compute benchmark for wasm32-wasip1, run on wasmi (!run) and Wasmtime (!wt)
+[profile.release]
+opt-level = 3
+panic = "abort"
+
+[workspace]

@@ -47,6 +47,10 @@ mod snap;
 mod sys;
 mod upy; // M5 MicroPython
 mod wasm; // M5b WASI runtime
+#[cfg(feature = "wasmtime")]
+mod wt; // T190 spike: Wasmtime AOT (.cwasm) runner
+#[cfg(feature = "wasmtime")]
+mod wt_config;
 mod gram; // M4.7a constrained decoding
 mod hib; // M4.7b hibernation
 mod docstate; // M4.8c document states (/read)

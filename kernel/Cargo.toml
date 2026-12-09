@@ -31,11 +31,16 @@ getrandom = { version = "0.2", features = ["custom"] }
 wasmi = { version = "2.0.3", default-features = false, features = ["stable", "validate", "portable-dispatch", "libm", "simd"] }
 # T185: legacy wasm exceptions (XCC's setjmp/longjmp) lowered at load time (src/wasm_eh.rs); the version wasmi uses
 wasmparser = { version = "0.228", default-features = false, features = ["validate", "features"] }
-fatfs = { git = "https://github.com/rafalh/rust-fatfs", rev = "38b3a7950bf0e765e34286d1dfe76c519ee347e2", default-features = false, features = ["alloc", "lfn", "unicode"] }
+# T190 spike (feature wasmtime, off by default): runtime only, modules precompiled on the host by tools/wtc. 44.0.3 is
+# the newest release whose rust-version (1.92) fits rust-toolchain.toml
+wasmtime = { version = "=44.0.3", default-features = false, features = ["runtime"], optional = true }
+fatfs ={ git = "https://github.com/rafalh/rust-fatfs", rev = "38b3a7950bf0e765e34286d1dfe76c519ee347e2", default-features = false, features = ["alloc", "lfn", "unicode"] }
 
 [features]
 # T166: NVIDIA GA10x GPU engine (make GPU=1; gpu/build.sh artifacts in RINGZERO_GPU_DIR)
 gpu = []
+# T190 spike: `!wt PATH.cwasm` runs a host-precompiled module on Wasmtime (make WASMTIME=1)
+wasmtime = ["dep:wasmtime"]
 
 [profile.dev]
 panic = "abort"
