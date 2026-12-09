@@ -61,7 +61,7 @@ Use `[profile.release] opt-level = "s"`, `strip = true`. Crates with C parts (mi
 - Clocks: realtime (RTC), monotonic; `poll_oneoff` sleeps; `random_get` (RDRAND).
 - Read-only: `/var/lib/ringzero` (EACCES), `/proc`, `/sys`, `/etc` virtual files (EROFS; a few `/sys` params are writable). `/tmp` is writable.
 - `/dev/tcp/HOST/PORT`, `/dev/tls/HOST/PORT` are read-write streams. No sockets API, no fork/exec, no threads, no signals, no dlopen: ENOSYS (logged once per run in the kernel log).
-- Shell budget: 60 s, `!write /sys/module/ringzero/parameters/wasm_timeout 600` (1 to 86400). The agent's `run_wasm`: 10 s, output cut to about 1500 tokens. Ctrl-C stops a run.
+- Shell budget: 60 s, `!write /sys/module/ringzero/parameters/wasm_timeout 600` (1 to 86400). The agent's `run_wasm` has the same budget (since T187), output cut to about 1500 tokens. Ctrl-C stops a run.
 - Memory: 256 MiB linear memory cap, 48 MB max module size. Call depth: 16384 wasm frames.
 - A shell run has a terminal: stdin is typed lines, `/dev/tty` raw keys, isatty() true.
 

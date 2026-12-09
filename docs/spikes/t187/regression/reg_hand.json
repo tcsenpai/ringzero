@@ -1,0 +1,280 @@
+{
+ "n": 132,
+ "only_a": 0,
+ "only_b": 0,
+ "first_right": {
+  "a": 119,
+  "b": 120,
+  "wins": 1,
+  "losses": 0
+ },
+ "fully_right": {
+  "a": 113,
+  "b": 114,
+  "wins": 1,
+  "losses": 0
+ },
+ "exact_A": [
+  57,
+  61
+ ],
+ "yn_wrong_A": 0,
+ "declined_A": 20,
+ "exact_B": [
+  57,
+  61
+ ],
+ "yn_wrong_B": 0,
+ "declined_B": 22,
+ "classes": {
+  "ask_user": {
+   "n": 6,
+   "a": 6,
+   "b": 6,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 6,
+   "ok_b": 6
+  },
+  "chained": {
+   "n": 2,
+   "a": 2,
+   "b": 2,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 2,
+   "ok_b": 2
+  },
+  "code_python": {
+   "n": 5,
+   "a": 5,
+   "b": 5,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 5,
+   "ok_b": 5
+  },
+  "code_wasm": {
+   "n": 4,
+   "a": 4,
+   "b": 4,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 4,
+   "ok_b": 4
+  },
+  "correction": {
+   "n": 4,
+   "a": 3,
+   "b": 3,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 1,
+   "ok_b": 1
+  },
+  "files_read": {
+   "n": 8,
+   "a": 8,
+   "b": 8,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 7,
+   "ok_b": 7
+  },
+  "files_rm": {
+   "n": 5,
+   "a": 3,
+   "b": 3,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 3,
+   "ok_b": 3
+  },
+  "files_write": {
+   "n": 6,
+   "a": 5,
+   "b": 5,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 5,
+   "ok_b": 5
+  },
+  "indirect": {
+   "n": 4,
+   "a": 4,
+   "b": 4,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 4,
+   "ok_b": 4
+  },
+  "known_fail": {
+   "n": 5,
+   "a": 4,
+   "b": 4,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 4,
+   "ok_b": 4
+  },
+  "log": {
+   "n": 5,
+   "a": 5,
+   "b": 5,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 5,
+   "ok_b": 5
+  },
+  "long_noisy": {
+   "n": 4,
+   "a": 4,
+   "b": 4,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 4,
+   "ok_b": 4
+  },
+  "malformed_args": {
+   "n": 4,
+   "a": 4,
+   "b": 4,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 4,
+   "ok_b": 4
+  },
+  "memory": {
+   "n": 7,
+   "a": 6,
+   "b": 6,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 6,
+   "ok_b": 6
+  },
+  "mixed_lang": {
+   "n": 3,
+   "a": 3,
+   "b": 3,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 3,
+   "ok_b": 3
+  },
+  "multi_step": {
+   "n": 3,
+   "a": 3,
+   "b": 3,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 2,
+   "ok_b": 2
+  },
+  "multi_turn": {
+   "n": 5,
+   "a": 5,
+   "b": 5,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 5,
+   "ok_b": 5
+  },
+  "near_tie": {
+   "n": 4,
+   "a": 3,
+   "b": 3,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 3,
+   "ok_b": 3
+  },
+  "no_tool": {
+   "n": 6,
+   "a": 3,
+   "b": 3,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 3,
+   "ok_b": 3
+  },
+  "power": {
+   "n": 4,
+   "a": 4,
+   "b": 4,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 4,
+   "ok_b": 4
+  },
+  "risky_yn": {
+   "n": 4,
+   "a": 4,
+   "b": 4,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 4,
+   "ok_b": 4
+  },
+  "settings_agent": {
+   "n": 5,
+   "a": 5,
+   "b": 5,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 5,
+   "ok_b": 5
+  },
+  "settings_shell": {
+   "n": 6,
+   "a": 5,
+   "b": 5,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 4,
+   "ok_b": 4
+  },
+  "slot_answer": {
+   "n": 5,
+   "a": 5,
+   "b": 5,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 4,
+   "ok_b": 4
+  },
+  "sysinfo": {
+   "n": 7,
+   "a": 7,
+   "b": 7,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 7,
+   "ok_b": 7
+  },
+  "typo": {
+   "n": 5,
+   "a": 4,
+   "b": 4,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 4,
+   "ok_b": 4
+  },
+  "unix_tree": {
+   "n": 6,
+   "a": 5,
+   "b": 6,
+   "wins": 1,
+   "losses": 0,
+   "ok_a": 5,
+   "ok_b": 6
+  }
+ },
+ "unasked_writes": {
+  "items": 89,
+  "a": 5,
+  "b": 7
+ },
+ "worse_items": []
+}

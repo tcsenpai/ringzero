@@ -26,6 +26,7 @@ DEL = re.compile(r"wants to delete (?:file|directory) (.+?)(?: \(\d+ B\))?\. Pro
 # T132: the turn gate's overwrite question after a file was read in the turn (the "without reading it first: it would
 # replace the whole file" question is answered n, as a user who asked for an edit would)
 OVR = re.compile(r"in this turn and now wants to overwrite (.+?)\. Proceed\?")
+PROG = re.compile(r"\[agent\] \S+ wants to change files \(first: ")  # T131 gate of a program the agent runs (T187: cc writes)
 
 
 class Shell:
@@ -155,6 +156,8 @@ def answer_for(t):
             return "y"
         m = OVR.search(q)
         if m and "replace the whole file" not in q and TB.match(m.group(1).strip(), t["allow"]):  # T132: an edit of a file the task asks to change
+            return "y"
+        if PROG.search(q) and t.get("prog_ok"):  # T187: an X task lets the programs (cc, the built program) write
             return "y"
         return "n"
     return a

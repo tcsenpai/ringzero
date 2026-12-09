@@ -84,7 +84,7 @@ FAT entries.
 | `/sys/module/ringzero/parameters/{prefill,decode}_threads` | threads of each batched prefill pass and of each one-token forward (decode, the embedder); `0` = the `cores` setting (the default; decode defaults to 3/4 of the CPUs when CPUID reports a hypervisor, `6` on 8 vCPUs). Workers outside the count sleep in hlt. GPU=1 builds add `gpu_threads` (default `1`: the workers sleep while the GPU engine runs a turn) (T170) | shell `!write` and the agent's write_file; `0` to the CPUs online, else `invalid argument` |
 | `/sys/module/ringzero/parameters/{events,event_disk_pct,event_timer}` | `N` (kernel events off; `Y` on), `90` (disk usage threshold in percent, 1 to 100), `0` (one-shot timer off; `SECONDS [NOTE]` arms it) (T21) | shell `!write` and the agent's write_file; other values `invalid argument` |
 | `/sys/module/ringzero/parameters/gui` | `N` (the default: plain framebuffer console); `Y` turns the GraphicServer desktop on: system, events, network and files panels around the console, whose tabs agent, shell and log follow the work (F1, F2, F3 show one). The kernel command line word `gui` turns it on at boot (T76a). T76c: the PS/2 mouse comes on with it (a cursor; a click on a tab shows it, a click on a file entry selects it, a second click within half a second or Enter opens it: a directory moves the strip, a text file opens in a viewer tab, Up/Down/Space scroll, Ctrl-Q closes); keys go to the focused tab or panel only (the file strip after a click on it: Up/Down/Enter, Esc gives the focus back); app tabs follow the console tabs, F4 to F9 | shell `!write` and the agent's write_file; other values `invalid argument` |
-| `/sys/module/ringzero/parameters/wasm_timeout` | `60`: the time budget of a WASI program run from the shell, in seconds (1 to 86400; T185) | shell `!write` and the agent's write_file; other values `invalid argument` |
+| `/sys/module/ringzero/parameters/wasm_timeout` | `60`: the time budget of a WASI program run from the shell or by the agent's run_wasm, in seconds (1 to 86400; T185, the agent since T187) | shell `!write` and the agent's write_file; other values `invalid argument` |
 | `/proc/gs/status` | (T76c: `/proc/gs` is a directory) the GraphicServer: on or off, framebuffer, layout, shown tab, frames (full redraws), damaged pixels, last and max frame time, the server's CPU time and share since it went on (T76a); per side panel its owner (kernel or client) and the native update time, the client stream's commands, refused writes and the last refused line, the file strip's directory (T76b); focus, the strip's selection, the mouse (packets, out of sync), the cursor (position, moves drawn, the cost of a move: last and max us), clicks and the last one's target, tab switches and the last one, app tabs open (T76c) | nobody |
 | `/proc/gs/apps` | the app tabs (T76c): ID, KEY (F4 to F9), NAME, SIZE in cells, WHAT (`wasi PROGRAM` or `viewer PATH`) | nobody |
 | `/proc/agentd/events` | the kernel event switch, threshold, timer, declared events with their allowed tools and minimum gap, counts, and the last 64 event, filter, policy and reaction lines (T21) | nobody |
@@ -308,7 +308,7 @@ their own): `..` above `/` is refused, `/var/lib/ringzero` (ringzero's data) is
 read-only (EACCES), the virtual /proc, /sys and /etc files EROFS, and /dev holds the devices (file tree above).
 stdout and stderr go to the console; each run is a fresh instance and ends with a status line (exit code, time,
 fuel, memory). The memory cap is 256 MiB per instance (`RINGZERO_WASM_MIB=512 make iso` for another), the time
-budget 60 s at the shell (`wasm_timeout` in /sys/module/ringzero/parameters) and 10 s for the agent, and Ctrl-C stops a program (checked every 10 M fuel, about
+budget 60 s at the shell and for the agent (`wasm_timeout` in /sys/module/ringzero/parameters; the agent's result names it when a run is stopped), and Ctrl-C stops a program (checked every 10 M fuel, about
 10 ms). WASI calls not implemented (sockets, links) return ENOSYS, logged once per run. A file unlinked while
 open (`tmpfile()`) keeps its data for the open fds and is deleted at the last close or the end of the run. The agent has a
 `run_wasm(path, args)` tool with the captured output (6 KiB cap) and the status line. `make wasm-apps` builds
@@ -336,8 +336,9 @@ legacy WebAssembly exception instructions, which wasmi does not have, so the ker
 wasm when it loads it (`kernel/src/wasm_eh.rs`; a module without a tag section loads unchanged). cc.wasm also builds
 itself on ringzero (133 s). Lua (T185): `make lua-src` puts Lua 5.4.8, patched for wcc, in `/usr/src/lua`;
 the commands in `build/lua/cmds.txt` (one `!run cc -c` per file, then the link) build `/usr/src/lua/lua.wasm` on
-ringzero in 14 minutes, with pcall/error, the REPL and files working; 24 of the 28 official test files pass. A big C file takes longer than the shell's 60 s budget
-on the interpreter: raise it with `!write /sys/module/ringzero/parameters/wasm_timeout 600`.
+ringzero in 14 minutes, with pcall/error, the REPL and files working; 24 of the 28 official test files pass. A big C file takes longer than the 60 s budget
+on the interpreter: raise it with `!write /sys/module/ringzero/parameters/wasm_timeout 600`. The agent compiles too (T187): it writes the
+.c file, runs `cc -o /PATH.wasm /PATH.c` with run_wasm, reads the errors, fixes the file and runs the program.
 Results: [docs/research/XCC.md](docs/research/XCC.md).
 
 Network (E8, client only): a virtio-net NIC (QEMU `-netdev user,id=net0 -device virtio-net-pci,netdev=net0`, on in

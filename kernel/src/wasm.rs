@@ -17,13 +17,18 @@ use core::fmt::Write;
 use wasmi::{Caller, Config, CustomFuelCosts, Engine, Error, ExternType, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedResumableCall, Val};
 
 const W: &str = "wasi_snapshot_preview1";
-/// T185: the shell's time budget in seconds, /sys/module/ringzero/parameters/wasm_timeout (cc of a big C file
-/// takes longer than the default on the interpreter)
+/// T185: the time budget of a WASI run in seconds, /sys/module/ringzero/parameters/wasm_timeout (cc of a big C file
+/// takes longer than the default on the interpreter); T187: the agent's run_wasm uses it too
 static SHELL_S: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(60);
 pub const PARAM: &str = "module/ringzero/parameters/wasm_timeout";
 
 pub fn param_read() -> String {
     format!("{}", SHELL_S.load(core::sync::atomic::Ordering::Relaxed))
+}
+
+/// The budget of a run, shell or agent, in ms (wasm_timeout).
+fn budget() -> u64 {
+    SHELL_S.load(core::sync::atomic::Ordering::Relaxed) * 1000
 }
 
 pub fn param_write(data: &[u8]) -> Result<(), &'static str> {
@@ -32,7 +37,6 @@ pub fn param_write(data: &[u8]) -> Result<(), &'static str> {
         _ => Err("invalid argument: wasm_timeout takes seconds, 1 to 86400"),
     }
 }
-const TOOL_MS: u64 = 10_000;
 /// Fuel (about one wasm instruction each) between two checks of the budget and Ctrl-C.
 const SLICE: u64 = 10_000_000;
 /// Captured output for the agent (the tool result cap is 8 KiB, the status line needs some room).
@@ -1459,7 +1463,7 @@ pub fn shell_cmd(arg: &str) {
         Ok(x) => x,
         Err(e) => return println!("[wasm] {}", e),
     };
-    let shell_ms = SHELL_S.load(core::sync::atomic::Ordering::Relaxed) * 1000;
+    let shell_ms = budget();
     match go(&words, stdin.as_deref(), shell_ms, false) {
         Ok(r) => {
             let mut o = SBuf::<320>::new();
@@ -1486,7 +1490,7 @@ pub fn tool<const N: usize>(path: &str, args: &str, o: &mut SBuf<N>) -> bool {
             w.remove(0);
         }
         w.insert(0, String::from(path));
-        go(&w, stdin.as_deref(), TOOL_MS, true)
+        go(&w, stdin.as_deref(), budget(), true)
     });
     match r {
         Ok(r) => {
@@ -1509,9 +1513,11 @@ pub fn tool<const N: usize>(path: &str, args: &str, o: &mut SBuf<N>) -> bool {
             let _ = match (r.why, r.code) {
                 (Why::None, Some(c)) => write!(o, "exit {}", c),
                 (Why::None, None) => write!(o, "trap: {}", r.msg),
+                // T187: say which limit and where it is set, so a long compile is reported as such
+                (Why::Budget, _) => write!(o, "stopped: time budget exceeded ({} s, set in /sys/{})", budget() / 1000, PARAM),
                 _ => {
                     let mut s = SBuf::<320>::new();
-                    r.status(&mut s, TOOL_MS);
+                    r.status(&mut s, budget());
                     write!(o, "{}", s.as_str().split(" in ").next().unwrap_or(""))
                 }
             };

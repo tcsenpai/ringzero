@@ -73,7 +73,7 @@ Two Pythons. MicroPython is built in: `!py CODE` runs one line (`!py 17*23`), `!
 
 ## Running WASI programs
 Asked as: how do I run a program, come lancio un programma, eseguire un wasm, run a command, coreutils
-`!run NAME [ARGS] [< FILE]` (the same as `!wasm`) runs a WASI program from the disk: NAME is `/bin/NAME.wasm`, otherwise a coreutils tool (`!run ls -l /`, `!run wc -l < /notes/todo.txt`). `"..."` keeps spaces in an argument, `< FILE` is the input. 60 s budget, Ctrl-C stops it. The agent has the same programs through its `run_wasm` tool. A program the agent runs asks y/N before it changes files (writes, creates, deletes, renames, makes a folder), once per run: answer n and it changes nothing. Read-only runs (wc, rg, jq, a sqlite3 SELECT) and `!run` from the shell never ask.
+`!run NAME [ARGS] [< FILE]` (the same as `!wasm`) runs a WASI program from the disk: NAME is `/bin/NAME.wasm`, otherwise a coreutils tool (`!run ls -l /`, `!run wc -l < /notes/todo.txt`). `"..."` keeps spaces in an argument, `< FILE` is the input. 60 s budget (`wasm_timeout` in /sys/module/ringzero/parameters), Ctrl-C stops it. The agent has the same programs and budget through its `run_wasm` tool. A program the agent runs asks y/N before it changes files (writes, creates, deletes, renames, makes a folder), once per run: answer n and it changes nothing. Read-only runs (wc, rg, jq, a sqlite3 SELECT) and `!run` from the shell never ask.
 
 ## Programs in /bin
 Asked as: how do I list the programs in /bin, quali programmi ci sono, which programs are installed, programmi installati
@@ -82,6 +82,10 @@ Asked as: how do I list the programs in /bin, quali programmi ci sono, which pro
 ## SQLite, Lua, JavaScript, jq and the editor
 Asked as: how do I use sqlite, come uso lua, javascript, edit a file, modificare un file, editor
 `!run sqlite3 FILE "SQL"` runs a query (`!run sqlite3 /demo/shop.db "select 1+1;"`), `!run sqlite3 FILE` alone opens its REPL. `!run lua FILE` or `!run lua` (REPL), `!run qjs FILE.js` for JavaScript, `!run jq .version /demo/data.json` for JSON. `!run kibi FILE` opens a text editor (serial console only). REPLs end with Ctrl-D.
+
+## Compiling C
+Asked as: how do I compile C, come compilo un programma in C, compilare un file C, C compiler, gcc, cc, compilatore C, build a C program
+`cc` is a C compiler (XCC, C11) that makes WASI programs: `!run cc -o /tmp/hello.wasm /tmp/hello.c`, then `!run /tmp/hello.wasm ARGS`. Use absolute paths. Headers are in `/usr/include`, the small libc in `/usr/lib` (stdio, stdlib, string, math without -lm; no threads, sockets or signals); `-O2`, `-c`, `-I DIR`, `-D NAME=V` work as in gcc. An error prints `FILE(LINE): message`, the line and a caret, and exits 1: fix that line and compile again. The agent does the same: write_file the .c, run_wasm `cc` with `-o /PATH.wasm /PATH.c`, then run_wasm the .wasm path. Big files are slow on the interpreter: `!write /sys/module/ringzero/parameters/wasm_timeout 600` raises the 60 s budget of shell and agent runs. Lua 5.4 was built this way from /usr/src/lua.
 
 ## Keyboard layout
 Asked as: how do I change the keyboard layout, come cambio layout tastiera, tastiera italiana, US keyboard

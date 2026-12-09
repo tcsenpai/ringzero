@@ -217,7 +217,7 @@ flowchart TB
     KMAIN -- "wasm::init: slot (memory cap)" --> WRT
     WRT -- "sys_mmap_anon, set_wasm_slot" --> MEM
     SH -- "!wasm PATH|NAME ARGS [< FILE], !run" --> WRT
-    AG -- "run_wasm tool (10 s budget, 6 KiB output)" --> WRT
+    AG -- "run_wasm tool (wasm_timeout budget, 6 KiB output)" --> WRT
     WRT -- "module with a tag section" --> WEH
     WEH -- "plain wasm bytes" --> WMI
     WRT -- "read .wasm, Module::new, instantiate,<br/>call_resumable / resume on OutOfFuel" --> WMI
