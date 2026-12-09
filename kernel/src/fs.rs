@@ -550,9 +550,8 @@ pub fn set_len(f: &mut File, n: u64) -> Result<(), &'static str> {
 pub fn write_file_at(f: &mut File, off: u64, data: &[u8]) -> Result<u64, &'static str> {
     let size = len(f)?;
     let mut gap = off.saturating_sub(size);
-    if gap == 0 {
-        f.seek(SeekFrom::Start(off)).map_err(err)?;
-    }
+    // T184: the zeros of a write past the end start at the end (the handle may sit anywhere before it)
+    f.seek(SeekFrom::Start(off.min(size))).map_err(err)?;
     while gap > 0 {
         let k = gap.min(512);
         f.write_all(&[0u8; 512][..k as usize]).map_err(err)?;

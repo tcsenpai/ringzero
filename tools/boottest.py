@@ -80,7 +80,7 @@ while ser is None and time.time() - t0 < 10:
 ser.settimeout(0.05)
 buf, stamps, prompts, sent, answered, wait_until = b"", [], 0, 0, 0, 0
 tlog, last_rx = open(f"{out}/timed.log", "w"), time.time()
-while time.time() - t0 < 900 and p.poll() is None:
+while time.time() - t0 < int(os.environ.get("TIMEOUT", "900")) and p.poll() is None:
     try:
         d = ser.recv(65536)
         if not d: break

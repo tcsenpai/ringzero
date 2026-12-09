@@ -3,8 +3,8 @@
 // NAME; `!run` is the same command) and the agent's run_wasm tool. Every run is a fresh Engine + Store; the linear memory lives in the
 // wasm slot (mem.rs), capped at RINGZERO_WASM_MIB (build time, default 256). The program runs in fuel slices:
 // between two slices the kernel checks the time budget and Ctrl-C and stops the call (no hard abort needed,
-// the interpreter state is simply dropped). The host functions map WASI onto fs.rs: one preopened dir "/" as
-// fd 3, paths resolved under it ('..' above / is refused), /var/lib/ringzero (ringzero's data, T55) read-only
+// the interpreter state is simply dropped). The host functions map WASI onto fs.rs: the preopened dir "/" as
+// fd 3 (and T184 ".", the same dir, as fd 4), paths resolved under it ('..' above / is refused), /var/lib/ringzero (ringzero's data, T55) read-only
 // (EACCES), the virtual /proc, /sys and /etc files EROFS; /dev is Fd::Dev and Fd::Tty. stdout/stderr go
 // to the console, or into a buffer for the agent. WASI calls we do not implement return ENOSYS, logged once.
 // M8: a shell run has the console as its terminal: stdin is typed lines (REPLs), /dev/tty is raw input (editors),
@@ -208,6 +208,7 @@ struct Host {
     last_cr: bool,   // the last typed byte was \r (a following \n is the same Enter)
     prog: String,    // argv[0], named in the y/N
     gate: Gate,      // T131: may this run change files
+    unlinked: Vec<String>, // T184: files unlinked while open (tmpfile()): deleted when their last fd closes
 }
 
 /// T131 (issue #4): a program the agent runs asks y/N before its first change to the filesystem, once per run.
@@ -357,6 +358,28 @@ impl Host {
             unsafe { (DENIED, TURN_YES) = (!yes, TURN_YES || yes) };
         }
         if self.gate == Gate::No { Err(ACCES) } else { Ok(()) }
+    }
+    /// T184: is `path` open in some fd (but `skip`)?
+    fn is_open(&self, path: &str, skip: Option<usize>) -> bool {
+        self.fds.iter().enumerate().any(|(i, f)| skip != Some(i) && matches!(f, Some(Fd::File(o)) if o.path.eq_ignore_ascii_case(path)))
+    }
+    /// T184: a name unlinked while open is gone for lookups (POSIX: the open fds keep the data, the name is free).
+    fn gone(&self, path: &str) -> bool {
+        self.unlinked.iter().any(|p| p.eq_ignore_ascii_case(path))
+    }
+    /// T184: fd `fd` closes (close, renumber over it): an unlinked file whose last fd this was is deleted now.
+    fn close(&mut self, fd: usize) {
+        let f = self.fds.get_mut(fd).and_then(|f| f.take());
+        self.closed(f);
+    }
+    /// T184: ... the same for an fd already taken out of the table.
+    fn closed(&mut self, f: Option<Fd>) {
+        let Some(Fd::File(f)) = f else { return };
+        if self.gone(&f.path) && !self.is_open(&f.path, None) {
+            drop(f.h);
+            let _ = fs::rm(&f.path, false);
+            self.unlinked.retain(|p| !p.eq_ignore_ascii_case(&f.path));
+        }
     }
     fn new_fd(&mut self, f: Fd) -> u32 {
         match self.fds.iter().skip(3).position(|f| f.is_none()) {
@@ -772,7 +795,7 @@ fn fd_filestat_set_size(c: &mut C, fd: i32, size: u64) -> R {
 fn fd_prestat_get(c: &mut C, fd: i32, p: u32) -> R {
     let (m, h) = mh(c)?;
     match h.fd(fd)? {
-        Fd::Dir(_, true) => put(m, p, &[0, 0, 0, 0, 1, 0, 0, 0]), // tag dir, name "/" (1 byte)
+        Fd::Dir(_, true) => put(m, p, &[0, 0, 0, 0, 1, 0, 0, 0]), // tag dir, name "/" or "." (1 byte)
         _ => Err(BADF),
     }
 }
@@ -780,7 +803,7 @@ fn fd_prestat_get(c: &mut C, fd: i32, p: u32) -> R {
 fn fd_prestat_dir_name(c: &mut C, fd: i32, p: u32, n: u32) -> R {
     let (m, h) = mh(c)?;
     match h.fd(fd)? {
-        Fd::Dir(_, true) => put(m, p, &b"/"[..n.min(1) as usize]),
+        Fd::Dir(_, true) => put(m, p, &PREOPENS.get(fd as usize - 3).unwrap_or(&"/").as_bytes()[..n.min(1) as usize]),
         _ => Err(BADF),
     }
 }
@@ -831,6 +854,11 @@ fn path_open(c: &mut C, dirfd: i32, pp: u32, pl: u32, oflags: i32, rights: u64, 
     let (m, h) = mh(c)?;
     let path = h.resolve(dirfd, guest_str(m, pp, pl)?)?;
     let (creat, dir_only, excl, trunc) = (oflags & 1 != 0, oflags & 2 != 0, oflags & 4 != 0, oflags & 8 != 0);
+    if h.gone(&path) {
+        // shortcut: FAT keeps the unlinked file under its name until its last close, so the name cannot be made
+        // again before then (EEXIST); upgrade (rename it aside at unlink) if a program reuses such a name
+        return Err(if creat { EXIST } else { NOENT });
+    }
     let append = fdflags & 1 != 0;
     let write = rights & FD_WRITE != 0 || trunc || append;
     let rel = fs::check(&path).map_err(|_| INVAL)?;
@@ -908,6 +936,15 @@ fn path_op(c: &mut C, fd: i32, pp: u32, pl: u32, what: u8) -> R {
     let (m, h) = mh(c)?;
     let path = h.resolve(fd, guest_str(m, pp, pl)?)?;
     data_ro(&path)?;
+    if h.gone(&path) {
+        return Err(NOENT);
+    }
+    if what == b'u' && h.is_open(&path, None) && matches!(fs::entry(&path), Ok((false, ..))) {
+        // T184: unlink of an open file (tmpfile(): create, unlink, use): the name goes now, the data at the last close
+        h.may_change(|| format!("delete {}", path))?;
+        h.unlinked.push(path);
+        return Ok(());
+    }
     h.drop_handles(&path, None);
     match (what, fs::entry(&path)) {
         (b'm', Ok(_)) => Err(EXIST),
@@ -1024,6 +1061,10 @@ fn strings(c: &mut C, env: bool, ptrs: u32, buf: u32) -> R {
     Ok(())
 }
 
+/// The preopened directories, fd 3 on: "/" and (T184) ".", the working directory, which is / (PWD=/). wasi-libc
+/// resolves relative paths against its own cwd and finds "/"; libcs without a cwd of their own (XCC's) need ".".
+const PREOPENS: [&str; 2] = ["/", "."];
+
 /// Names defined below; every other wasi_snapshot_preview1 import gets an ENOSYS stub.
 const NAMES: &[&str] = &["args_get", "args_sizes_get", "environ_get", "environ_sizes_get", "clock_res_get", "clock_time_get",
     "fd_advise", "fd_close", "fd_datasync", "fd_fdstat_get", "fd_fdstat_set_flags", "fd_filestat_get", "fd_filestat_set_size",
@@ -1050,6 +1091,10 @@ fn link(l: &mut Linker<Host>, module: &Module) -> Result<(), Error> {
     l.func_wrap(W, "fd_seek", |mut c: C, fd: i32, off: i64, wh: i32, p: u32| ret(fd_seek(&mut c, fd, off, wh, p)))?;
     l.func_wrap(W, "fd_tell", |mut c: C, fd: i32, p: u32| ret(fd_seek(&mut c, fd, 0, 1, p)))?;
     l.func_wrap(W, "fd_close", |mut c: C, fd: i32| {
+        if let Ok(Fd::File(_)) = c.data_mut().fd(fd) {
+            c.data_mut().close(fd as usize);
+            return 0;
+        }
         ret(c.data_mut().fd(fd).map(|_| ()).and_then(|_| match c.data_mut().fds[fd as usize].take() {
             Some(Fd::Gs(p, rest)) if !rest.is_empty() => crate::gs::write_to(p, &rest).map_err(errno), // T76b: the last line
             Some(Fd::App(t, rest)) if !rest.is_empty() => crate::gs::app_write(t.0, &rest).map_err(errno), // T76c, then the tab goes
@@ -1060,7 +1105,9 @@ fn link(l: &mut Linker<Host>, module: &Module) -> Result<(), Error> {
         let h = c.data_mut();
         let ok = h.fd(from).is_ok() && h.fd(to).is_ok();
         if ok {
-            h.fds[to as usize] = h.fds[from as usize].take();
+            let f = h.fds[from as usize].take();
+            let old = core::mem::replace(&mut h.fds[to as usize], f);
+            h.closed(old);
         }
         if ok { 0 } else { BADF }
     })?;
@@ -1086,6 +1133,9 @@ fn link(l: &mut Linker<Host>, module: &Module) -> Result<(), Error> {
     l.func_wrap(W, "path_filestat_get", |mut c: C, fd: i32, _fl: i32, p: u32, n: u32, out: u32| {
         ret(mh(&mut c).and_then(|(m, h)| {
             let path = h.resolve(fd, guest_str(m, p, n)?)?;
+            if h.gone(&path) {
+                return Err(NOENT);
+            }
             stat_path(m, out, &path)
         }))
     })?;
@@ -1286,7 +1336,7 @@ fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> 
         // T131: an agent run does not write bytecode caches, which would ask y/N for a read-only python3 script
         env: ["HOME=/", "PWD=/", "PATH=/bin", "TERM=dumb", "PYTHON_BASIC_REPL=1", "PYTHONDONTWRITEBYTECODE=1"][..5 + capture as usize]
             .iter().map(|e| z(e)).collect(),
-        fds: vec![Some(stdin_fd), Some(Fd::Con), Some(Fd::Con), Some(Fd::Dir(String::from("/"), true))],
+        fds: vec![Some(stdin_fd), Some(Fd::Con), Some(Fd::Con), Some(Fd::Dir(String::from("/"), true)), Some(Fd::Dir(String::from("/"), true))],
         t0,
         epoch_ns: crate::sys::unix_time() * 1_000_000_000,
         rng: t0 | 1,
@@ -1296,6 +1346,7 @@ fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> 
         last_cr: false,
         prog: argv0.clone(),
         gate: gate_for(capture),
+        unlinked: Vec::new(),
     };
     let mut store = Store::new(&engine, host);
     store.limiter(|h| &mut h.limits);
@@ -1330,6 +1381,9 @@ fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> 
             Err(e) => break end(&e),
         }
     };
+    // T184: the files the program unlinked while open (and kept open to the end) go now
+    let h = store.data_mut();
+    (0..h.fds.len()).for_each(|i| h.close(i));
     let mem = inst.get_memory(&store, "memory").map_or(0, |m| m.data_size(&store) as u64);
     let heap = (crate::mem::HEAP_BYTES as u64).saturating_sub(crate::mem::heap_low().1);
     let fuel = given - store.get_fuel().unwrap_or(0);
@@ -1487,6 +1541,7 @@ pub fn gate_selftest() -> bool {
         last_cr: false,
         prog: String::from("sqlite3"),
         gate,
+        unlinked: Vec::new(),
     };
     let may = |g| host(g).may_change(|| String::from("change /shop.db"));
     gate_for(true) == Gate::Ask && gate_for(false) == Gate::Shell

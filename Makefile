@@ -69,7 +69,7 @@ ISO    := $(BUILD)/ringzero.iso
 QEMU   := qemu-system-x86_64 -enable-kvm -cpu host -M q35 -m $(GUEST_MEM) -smp 8 \
           -cdrom $(ISO) -boot d -serial stdio -display $(QEMU_DISPLAY) -no-reboot $(call DRIVE,$(DISK)) $(NET)
 
-.PHONY: kernel upy iso model disk wasm-apps beta run-bios run-uefi run-remote run-local clean
+.PHONY: kernel upy iso model disk wasm-apps xcc beta run-bios run-uefi run-remote run-local clean
 .DELETE_ON_ERROR:
 
 # Qwen3.5-2B -> $(MODEL) and Qwen3-Embedding-0.6B -> $(EMBED) from Hugging Face, each skipped when the .asmbin
@@ -193,6 +193,15 @@ wasm-apps: $(DISK)
 	mmd -i $(DISK) ::/demo 2>/dev/null || true
 	mcopy -o -i $(DISK) tools/demo/* ::/demo/
 	mdir -i $(DISK) ::/bin
+
+# T184: the C compiler (XCC's wcc as /bin/cc.wasm, its headers in /usr/include, its libc in /usr/lib), built by
+# tools/xcc.sh into XCC_DIR, then copied onto the disk (same-name files replaced). docs/research/XCC.md
+XCC_DIR ?= $(BUILD)/xcc
+xcc: $(DISK)
+	@if pgrep -f "file=$(DISK),[i]f=none" >/dev/null; then echo "refusing: a guest has $(DISK) open"; exit 1; fi
+	J=$(J) tools/xcc.sh $(XCC_DIR)
+	for d in bin tmp usr usr/lib usr/share usr/share/licenses; do mmd -i $(DISK) ::/$$d 2>/dev/null || true; done
+	mcopy -o -s -i $(DISK) $(XCC_DIR)/root/bin $(XCC_DIR)/root/usr ::/
 
 # T34 beta (docs/BETA.md): both ISOs (4B q4, the recommended edition, and the default 2B q8) and one fresh data disk
 # with the M8 apps and /demo in build/beta, plus SHA256SUMS. SOURCE_DATE_EPOCH (default: the last commit's time)
