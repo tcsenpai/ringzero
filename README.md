@@ -64,8 +64,8 @@ ringzero[main]> count the lines of /demo/stats.py with wc
 - **Real software.** python3 (CPython 3.15), sqlite3, jq, Lua, QuickJS, ripgrep, the coreutils and a text
   editor run from `/bin` in a WASI sandbox, from the shell and for the agent. MicroPython is built in for quick
   one-liners (`!py 17*23`).
-- **A Unix-like file tree.** `/proc` (cpuinfo, meminfo, uptime, devices, kmsg), `/sys` (disk, PCI devices, cores,
-  `power/state`), `/dev` (null, zero, urandom, the disk), `/etc` (hostname, os-release) and `/tmp` work the same
+- **A Unix-like file tree.** `/proc` (cpuinfo, meminfo, uptime, devices, kmsg), `/sys` (disk, PCI devices, cores and
+  their topology, the engine's thread counts, `power/state`), `/dev` (null, zero, urandom, the disk), `/etc` (hostname, os-release) and `/tmp` work the same
   from the shell, for the agent and for programs; `echo disk > /sys/power/state` hibernates. ringzero's own data
   lives in `/var/lib/ringzero`, out of the agent's reach.
 - **On the network.** DHCP, `!ping`, `!host` and `!curl` with HTTPS (certificates checked), `/proc/net` and

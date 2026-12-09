@@ -68,7 +68,7 @@ FAT entries.
 
 | Path | Content | Who may change it |
 |---|---|---|
-| `/proc/cpuinfo` | one block per core: processor, model name, cpu MHz (TSC), cpu cores, role; the CPUID flags (sse.., avx, avx2, fma, f16c, bmi2, avx512f, ...) in processor 0 only, the others say `flags: as processor 0` | nobody (read-only) |
+| `/proc/cpuinfo` | one block per core: processor, model name, cpu MHz (TSC), physical id, core id, apicid (x2APIC id), cpu cores, role; the CPUID flags (sse.., avx, avx2, fma, f16c, bmi2, avx512f, ...) in processor 0 only, the others say `flags: as processor 0` | nobody (read-only) |
 | `/proc/meminfo` | MemTotal, MemFree, MemAvailable, ModelWeights, SnapshotPool, KernelHeap in kB | nobody |
 | `/proc/uptime` | `25.36 seconds (0 h 0 min 25 s)`: the first field stays a number for programs | nobody |
 | `/proc/version` | `ringzero version 0.1.2 beta (EDITION), Rust kernel, x86_64, not Linux` | nobody |
@@ -80,6 +80,8 @@ FAT entries.
 | `/sys/bus/pci/devices/0000:00:DD.F/{vendor,device,class,driver}` | `0x1af4`, `0x1001`, `0x010000`, `virtio-blk` or `none` | nobody |
 | `/sys/devices/system/cpu/{online,possible,inference}` | `0-7`; inference = the cores the engine uses now (`!set cores 4` makes it `0-3`) | nobody |
 | `/sys/devices/system/cpu/cpuN/role` | `BSP: shell, agent loop, engine slice`, `engine worker`, or not used for inference now | nobody |
+| `/sys/devices/system/cpu/cpuN/topology/{physical_package_id,core_id,thread_siblings_list,core_cpus_list}` | from CPUID leaf 0x1F (else 0xB) read on that CPU; sibling lists in cpulist format (`2,10` for SMT siblings, `3` without SMT). On a hybrid CPU (leaf 0x1A) also `/sys/devices/cpu_core/cpus` (P-cores) and `/sys/devices/cpu_atom/cpus` (E-cores) (T172) | nobody |
+| `/sys/module/ringzero/parameters/{prefill,decode}_threads` | threads of each batched prefill pass and of each one-token forward (decode, the embedder); `0` = the `cores` setting (the default; decode defaults to 3/4 of the CPUs when CPUID reports a hypervisor, `6` on 8 vCPUs). Workers outside the count sleep in hlt. GPU=1 builds add `gpu_threads` (default `1`: the workers sleep while the GPU engine runs a turn) (T170) | shell `!write` and the agent's write_file; `0` to the CPUs online, else `invalid argument` |
 | `/sys/power/state` | `disk`. Writing `disk` hibernates and powers off (as Linux: the image of `/hibernate`, then `!poweroff`); `mem`, `freeze` and `standby` fail with `not supported: ringzero has no suspend to RAM` (EINVAL for programs), other values with `invalid argument` | shell and programs run from the shell at once; the agent's write_file and programs the agent runs ask y/N like the poweroff tool |
 | `/dev/null`, `/dev/zero` | empty, zero bytes; writes are discarded | anyone (discarded) |
 | `/dev/random`, `/dev/urandom` | RDRAND bytes (else a TSC-seeded xorshift; not for cryptography) | anyone (discarded) |

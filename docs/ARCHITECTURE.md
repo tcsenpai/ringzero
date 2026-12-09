@@ -34,7 +34,7 @@ flowchart TB
         BLK["blk.rs: virtio-blk (virtio-drivers)<br/>PCI config via 0xCF8, BARs identity-mapped UC,<br/>DMA bounce ring in the arena, polling,<br/>byte stream for fatfs, 1-sector cache, write-through,<br/>1 MiB read-ahead on sequential reads (M4.8c)"]
         FS["fs.rs: FAT32 at / (fatfs 0.4, alloc)<br/>path checks (absolute, no '..', 255 B), 64 KiB writes,<br/>ls cat write mkdir -p rm [-r] df sync (unmount + remount),<br/>append, truncate, streamed read/write, walk, mtime from the RTC"]
         PROC["procfs.rs: /proc (T54)<br/>read-only virtual files generated at read time:<br/>cpuinfo, meminfo, uptime, version, devices, kmsg, mounts,<br/>judge (T109), bus/pci/devices (PCI bus 0 via 0xCF8); writes -> EROFS"]
-        SYSFS["sysfs.rs: /sys (T55)<br/>class/block/vda, bus/pci/devices/ADDR,<br/>devices/system/cpu, power/state (disk -> hibernate)"]
+        SYSFS["sysfs.rs: /sys (T55)<br/>class/block/vda, bus/pci/devices/ADDR,<br/>devices/system/cpu (cpuN/topology T172), power/state (disk -> hibernate),<br/>module/ringzero/parameters/*_threads (T170)"]
         DEVFS["devfs.rs: /dev (T55)<br/>null, zero, random, urandom, tty, console, vda"]
         LAY["layout.rs (T55)<br/>/var/lib/ringzero paths, migration of a 0.1 disk<br/>(copy, verify, marker, remove), /etc/hostname,<br/>virtual os-release + passwd, /tmp clean"]
         FIDX["fidx.rs: file indexer<br/>queue of text files, ~1000 B chunks '[/path] text',<br/>T72: .csv / .tsv one row per chunk, header in front,<br/>table of indexed files (size, mtime)"]
@@ -42,7 +42,7 @@ flowchart TB
         MAN["docs/MANUAL.md, compiled in (include_str!, T22)<br/>one '## ' section = one index entry '[manual: TITLE] ...',<br/>boot: changed sections re-embedded, unchanged kept;<br/>T38: + their Q8_0 rows (include_bytes!, build/manvec.bin from a headless<br/>pass-1 boot: /man dump), used at boot when the key matches;<br/>T72: + the 54 hub probe questions' rows"]
         RANK["memrank.rs: design A rules (T72)<br/>54 probe questions, hub = mean cos of the 10 nearest,<br/>owner: relation words + alias table,<br/>penalty = 0.5 hub + owner 0.03 / 0.06, frozen weights"]
         MST["mstore.rs: /var/lib/ringzero/mem stores<br/>append-only records (len + checksum),<br/>journal, facts, episodes; torn tail cut at boot"]
-        SMP["smp.rs<br/>TSC, x2APIC, AP release, parking"]
+        SMP["smp.rs<br/>TSC, x2APIC, AP release, parking,<br/>per-phase thread counts (T170), smp::run (T171), CPU topology (T172)"]
         CON["console.rs<br/>COM1 + framebuffer glyphs,<br/>ANSI SGR colors on both"]
         KBD["kbd.rs<br/>PS/2 set 1, layouts us / it, AltGr, Ctrl"]
         LOG["log.rs<br/>ring of 256 lines, level + timestamp"]
@@ -73,7 +73,7 @@ flowchart TB
         PF["prefill.asm (M4.8)<br/>transformer_prefill: B prompt tokens<br/>per weight pass, bit-exact;<br/>compute_logits 2 (M4.8b): logits of every row,<br/>one batched LM-head matmul;<br/>pf_ms (M4.8a): per-row stream table,<br/>rows of different streams in one pass"]
         MA["math.asm"]
         TOK["tokenizer.asm BPE"]
-        WK["smp.asm<br/>tp_* dispatch + worker loop on APs 1..7"]
+        WK["smp.asm<br/>tp_* dispatch + worker loop on APs 1..7,<br/>tp_run function job (T171)"]
         CPU["cpu.asm<br/>enable_avx_fpu, float shims"]
     end
 
@@ -622,6 +622,7 @@ Rust kernel (ring 0, soft-float)          NASM engine (ring 0, AVX2/FMA/F16C)
   judge.rs: model_init (3rd), g_ctx swap,
             transformer_prefill ----------->  forward on the judge context (T109)
   memidx.rs: tp_matmul_q8_0 ------------->  index rows x query (engine/smp.asm, all cores)
+  memidx.rs: smp::run (tp_run) ---------->  BM25 term counts and scores per entry range (T171)
   llm.rs: prefill_init, transformer_prefill ->  prompt blocks (engine/prefill.asm, M4.8),
           transformer_prefill(.., 2)  ------->  speculative verify, logits per row (M4.8b)
   sys_mmap_anon / sys_munmap   <-- imports -- transformer.asm   (mem.rs)
@@ -637,7 +638,11 @@ Limine MP (x2APIC requested) starts every AP. `smp::start` writes `tid` into eac
 `ap_init` (lidt, LAPIC enable), `enable_avx_fpu`, then the asm OS worker loop. T112: each AP loads its own TSS
 with an IST1 stack for exceptions and unmaps the lowest page of its stack as a guard; on a fault the dumping CPU
 halts every other CPU with an NMI. The BSP is tid 0 and
-runs its own slice inside `tp_*`, so `transformer_forward` is called from the BSP only.
+runs its own slice inside `tp_*`, so `transformer_forward` is called from the BSP only. T170: `transformer_forward` and
+`transformer_prefill` are Rust wrappers (engine.rs) that first set the phase thread count
+(/sys/module/ringzero/parameters/*_threads); workers with a tid at or above the count sleep in hlt, and a count
+raise resyncs each added worker to the current job generation before the next job. T171: job kind 3 (`tp_run`,
+`smp::run`) calls a Rust function on chunks of a range. T172: each CPU records its CPUID topology in `ap_init`.
 
 Idle workers spin for `tp_park_tsc` cycles, then, if `tp_park_enable`, count themselves in
 `tp_n_parked` and `hlt`. A dispatcher that sees `tp_n_parked != 0` sends one broadcast IPI (vector
