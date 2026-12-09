@@ -19,6 +19,7 @@ mod engine;
 mod gpu; // T166 NVIDIA GA10x engine (GPU=1 builds)
 mod fidx;
 mod fs;
+mod gs; // T76a GraphicServer (kernel command line gui)
 mod procfs; // T54 /proc
 mod sysfs; // T55 /sys
 mod devfs; // T55 /dev
@@ -198,6 +199,11 @@ fn xgetbv0() -> u64 {
     let (lo, hi): (u32, u32);
     unsafe { asm!("xgetbv", in("ecx") 0, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
     (hi as u64) << 32 | lo as u64
+}
+
+/// A word of the kernel command line (limine.conf `cmdline:`; make CMDLINE= / GPU_CMDLINE=).
+pub fn cmdline_has(w: &str) -> bool {
+    KERNEL_FILE.get_response().is_some_and(|k| k.file().string().to_bytes().split(|&b| b == b' ').any(|t| t == w.as_bytes()))
 }
 
 #[unsafe(no_mangle)]
@@ -445,6 +451,13 @@ extern "C" fn kmain() -> ! {
         }
         hib::boot(); // M4.7b: resume the hibernated conversation, if any
         agentd::booted();
+        if cmdline_has("gui") {
+            match gs::enable() {
+                Ok(()) if cmdline_has("gui.bench") => gs::bench(),
+                Ok(()) => {}
+                Err(e) => klog!(b'W', "gs:   GUI not started: {}", e),
+            }
+        }
         shell::run();
     }
     loop {

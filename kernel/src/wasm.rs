@@ -767,7 +767,8 @@ fn path_open(c: &mut C, dirfd: i32, pp: u32, pl: u32, oflags: i32, rights: u64, 
     let write = rights & FD_WRITE != 0 || trunc || append;
     let rel = fs::check(&path).map_err(|_| INVAL)?;
     let dev = match fs::mount_of(rel) {
-        (fs::Mount::Dev, r) if !r.is_empty() => Some(match r {
+        (fs::Mount::Dev, r) if !r.is_empty() && (r != "fb0" || write) => Some(match r {
+            "fb0" => return Err(ROFS), // T76a: info as text (read like a file), no raw pixels
             // M8: the terminal, raw (editors open it: kibi); only a shell run has one. T55: /dev/console is the same
             "tty" | "console" if h.tty => Fd::Tty(true),
             "tty" | "console" => return Err(NOENT),

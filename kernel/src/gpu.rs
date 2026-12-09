@@ -151,12 +151,6 @@ extern "C" fn putc(c: u8) {
     }
 }
 
-fn cmdline_has(w: &str) -> bool {
-    crate::KERNEL_FILE.get_response().is_some_and(|k| {
-        k.file().string().to_bytes().split(|&b| b == b' ').any(|t| t == w.as_bytes())
-    })
-}
-
 fn set_state(s: &str) {
     if let Some(i) = INFO.lock().as_mut() {
         i.state.clear();
@@ -173,7 +167,7 @@ fn arena(len: u64) -> Option<u64> {
 /// Boot step, after the CPU model is up and before the snapshot pool takes the rest of the arena.
 /// `gsp` and `gguf` are the modules (physical address, length).
 pub fn init(gsp: Option<(u64, u64)>, gguf: Option<(u64, u64)>) {
-    if cmdline_has("gpu=off") {
+    if crate::cmdline_has("gpu=off") {
         return klog!(b'I', "gpu: off (gpu=off on the kernel command line), CPU engine only");
     }
     let Some((bus, dev, func)) = find() else {
@@ -208,7 +202,7 @@ pub fn init(gsp: Option<(u64, u64)>, gguf: Option<(u64, u64)>) {
         None => klog!(b'W', "gpu: no VBIOS image at BAR0 + 0x300000 (first dword {:#010x})", rd(0x30_0000)),
     }
     *INFO.lock() = Some(Info { bus, dev, func, device: (id >> 16) as u16, bars: b, boot0, vbios, state: String::from("probed") });
-    if cmdline_has("gpu=probe") {
+    if crate::cmdline_has("gpu=probe") {
         return set_state("probed only (gpu=probe)");
     }
     if vbios.is_none() {
@@ -666,7 +660,7 @@ pub fn check() {
 /// boot prefix (tool calls, tool results, answers) CPU vs GPU, turn times, and for the failure run that the CPU
 /// state equals a CPU replay of the same ids from the boot prefix (KV + DeltaNet hash).
 pub fn agent_check() {
-    if !ready() || !cmdline_has("gpu.agentcheck") {
+    if !ready() || !crate::cmdline_has("gpu.agentcheck") {
         return;
     }
     const CONV: [&[&str]; 3] = [
@@ -758,7 +752,7 @@ pub fn agent_check() {
 /// id at each checkpoint. At 1945 also: the GPU in one prefill call, and the GPU decode step (prefill 1944, then
 /// decode_step on id 1944), against the incremental GPU and the CPU.
 pub fn long_check() {
-    if !ready() || !cmdline_has("gpu.longcheck") {
+    if !ready() || !crate::cmdline_has("gpu.longcheck") {
         return;
     }
     let (seq, dec) = long_seq();
@@ -878,7 +872,7 @@ pub fn long_check() {
 /// run on other ids, so VRAM left over from earlier sequences differs. Bit-exact runs print the same hashes, in
 /// one boot and from boot to boot.
 pub fn det_check() {
-    if !ready() || !cmdline_has("gpu.detcheck") {
+    if !ready() || !crate::cmdline_has("gpu.detcheck") {
         return;
     }
     let (seq, dec) = long_seq();
@@ -984,7 +978,7 @@ fn sqrt(x: f64) -> f64 {
 
 /// Power off after the boot check when the command line asks (GPU test windows end there).
 pub fn maybe_poweroff() {
-    if cmdline_has("gpu.poweroff") {
+    if crate::cmdline_has("gpu.poweroff") {
         klog!(b'I', "gpu: gpu.poweroff on the command line: powering off");
         crate::sys::poweroff();
     }

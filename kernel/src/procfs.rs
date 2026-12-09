@@ -9,11 +9,11 @@ use core::sync::atomic::Ordering::Relaxed;
 
 /// Every entry under /proc; a trailing '/' is a directory.
 #[cfg(not(feature = "gpu"))]
-const ENTRIES: [&str; 16] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "agentd/", "agentd/events", "bus/", "bus/pci/", "bus/pci/devices",
+const ENTRIES: [&str; 17] = ["cpuinfo", "gs", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "agentd/", "agentd/events", "bus/", "bus/pci/", "bus/pci/devices",
     "net/", "net/dev", "net/route"];
 /// T166: GPU=1 builds add the NVIDIA driver files (Linux's /proc/driver/nvidia layout, one GPU)
 #[cfg(feature = "gpu")]
-const ENTRIES: [&str; 21] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "agentd/", "agentd/events", "bus/", "bus/pci/", "bus/pci/devices",
+const ENTRIES: [&str; 22] = ["cpuinfo", "gs", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "agentd/", "agentd/events", "bus/", "bus/pci/", "bus/pci/devices",
     "net/", "net/dev", "net/route", "driver/", "driver/nvidia/", "driver/nvidia/information", "driver/nvidia/log", "driver/nvidia/decode_stats"];
 
 /// (is_dir, size) of a path inside /proc ("" = /proc), or None if it does not exist.
@@ -53,6 +53,7 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
                 crate::EDITION);
         }
         "devices" => devices(&mut o),
+        "gs" => crate::gs::proc(&mut o), // T76a: the GraphicServer's frames and CPU time
         "judge" => crate::judge::proc(&mut o), // T109: the goal judge's switch and its last verdicts
         "agentd/events" => crate::event::proc(&mut o), // T21: kernel events, their filter, policy and reaction lines
         "bus/pci/devices" => pci(&mut o),

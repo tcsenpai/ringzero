@@ -115,7 +115,9 @@ pub fn last(n: usize, mut f: impl FnMut(&str)) {
 pub fn emit(level: u8, args: fmt::Arguments) {
     let mut s = SBuf::<512>::new();
     let _ = s.write_fmt(args);
+    let r = crate::gs::route(crate::gs::LOG); // T76a: with the GUI on, kernel log lines go to the log tab
     crate::console::print(format_args!("{}\n", s.as_str()));
+    crate::gs::route(r);
     record(level, s.as_str());
 }
 

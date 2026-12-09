@@ -28,8 +28,10 @@ fn room() -> bool {
 }
 
 /// Drain COM1 and PS/2 into the type-ahead ring while it has room (bytes left in the UART are held back
-/// by QEMU, so a long pasted line is never cut). Ctrl-C sets the interrupt flag instead.
+/// by QEMU, so a long pasted line is never cut). Ctrl-C sets the interrupt flag instead. T76a: also the
+/// GraphicServer's frame and gauge tick.
 fn poll_input() {
+    crate::gs::tick();
     while room() {
         let Some(b) = console::serial_getc() else { break };
         if b == 3 {
@@ -44,7 +46,9 @@ fn poll_input() {
             '\u{3}' => unsafe { INTR = true },
             kbd::UP => b"\x1b[A".iter().copied().for_each(push),
             kbd::DOWN => b"\x1b[B".iter().copied().for_each(push),
+            c if (kbd::F1..='\u{E004}').contains(&c) => crate::gs::show(crate::gs::AGENT + (c as usize - kbd::F1 as usize)),
             c => {
+                crate::gs::follow(); // T76a: typing shows the tab the prompt is in
                 let mut u = [0u8; 4];
                 c.encode_utf8(&mut u).bytes().for_each(push);
             }
@@ -880,12 +884,15 @@ pub fn run() -> ! {
         let s = core::str::from_utf8(&line[..n]).unwrap_or("").trim();
         if s.is_empty() {
             if let Some(m) = crate::event::take() {
+                crate::gs::route(crate::gs::AGENT);
+                crate::gs::follow();
                 agent::ask(&m); // T21: a kernel event, through the agent's own turn (policy and y/N inside)
                 crate::event::done();
             }
             continue;
         }
         let pre = pre_of(s.as_bytes()[0]);
+        crate::gs::enter(if pre == 0 { crate::gs::AGENT } else { crate::gs::SHELL }, prompt.as_str(), s); // T76a: GUI tabs
         if pre == 0 {
             agent::ask(s.strip_prefix('@').map(str::trim).unwrap_or(s)); // `@ text` (M3) still works
             continue;

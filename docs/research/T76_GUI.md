@@ -72,3 +72,32 @@ Out of scope for the spike: on-screen keyboard, GeoIP globe, themes, free-floati
   (bottom) panels, as WASI programs where the runtime cost allows, native otherwise (measured, documented).
 - T76c: PS/2 mouse (aux enable, packet decode, `/dev/input/mice`), cursor, focus routing, click on tabs and
   file entries.
+
+## Results (T76a)
+
+Implementation: `kernel/src/gs.rs` (GraphicServer), the console's glyph drawing shared with it (`console::glyph`),
+`gui` and `gui.bench` on the kernel command line (`make iso CMDLINE="gui"`), `/sys/module/ringzero/parameters/gui`,
+`/proc/gs`, `/dev/fb0`. Panels at 1280x800: system (clock, uptime, decode tok/s with a sparkline, kernel heap bar),
+console tabs agent / shell / log, events, network and files (placeholders for T76b). F1, F2, F3 show a tab; typing
+shows the tab the prompt is in. Surface API for T76b: `Surface::{text, set, clear_row, prim(slot, Prim), clear}`
+on the panels `LEFT`, `EVENTS`, `NET`, `FILES`, primitives `Rect`, `Bar`, `Spark`, `Line` in surface pixels; every
+change damages only its cells, and drawing is clipped to the damaged cells of the surface.
+
+Measured on the 2B q8 ISO, QEMU/KVM, 8 vCPUs, BIOS, 1280x800 (`gui.bench`, 100 frames each, three boots):
+
+| Measure | Result |
+|---|---|
+| Full redraw (whole screen, every panel) | median 364 to 553 us, max 393 to 749 us |
+| One-token update (6 cells in the agent tab) | median 1 to 2 us, max 31 to 47 us; a scroll of the console tab is a full panel redraw, max seen in a chat turn 1071 us |
+| Server CPU share during a chat turn (146 tokens, 4.3 s) | 2606 us of 4720 ms between two reads of /proc/gs: 0.06 % |
+| Decode tok/s, CPU engine, `/bench` x5, GUI off | 38.49, 39.00, 39.09, 39.32, 39.65: median 39.09 |
+| Decode tok/s, CPU engine, `/bench` x5, GUI on | 38.26, 38.30, 38.77, 40.08, 40.16: median 38.77 (-0.8 %, within 2 %) |
+| GPU engine | not measured yet |
+
+GUI off (the default ISO): SELFTEST PASS, `/prefill` kv+deltanet fnv `0x59a85b34408e94fc` (unchanged; also with the
+GUI on), the framebuffer console draws through the same code as before. Turning the GUI on and off at runtime with
+`!write /sys/module/ringzero/parameters/gui Y|N` works; `maybe` gives `invalid argument`, `!write /dev/fb0` gives
+`read-only file system`.
+
+Known limits: the line typed at the prompt stays in the tab it was typed in when it moves to another tab (it is
+copied over, so it shows twice across tabs); F1 to F3 need the PS/2 keyboard (the serial console has no tab switch).

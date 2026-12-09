@@ -61,3 +61,27 @@ Source: kernel/src/console.rs sgr, COLOR; kernel/src/wasm.rs out
 #### Scenario: jq with color off
 - **WHEN** color is off and the user runs `!run jq -C . /demo/data.json`
 - **THEN** the prompt has no escape codes and jq's own colors still show
+
+### Requirement: GraphicServer desktop
+With /sys/module/ringzero/parameters/gui set to Y (or the kernel command line word `gui`), the kernel SHALL own the framebuffer with panels around the console and draw the console into the center panel's tabs agent, shell and log (ANSI colors kept). With the GUI off (the default) the framebuffer console SHALL behave as before.
+Source: kernel/src/gs.rs; kernel/src/console.rs fb_char, glyph; kernel/src/shell.rs poll_input, run; kernel/src/log.rs emit
+
+#### Scenario: Turning it on
+- **WHEN** the user types `!write /sys/module/ringzero/parameters/gui Y`
+- **THEN** the screen shows the panels, the command's output is in the shell tab and `!cat /proc/gs` starts with `gui: on`
+
+#### Scenario: Tabs
+- **WHEN** the GUI is on and the user asks the agent a question, then types `!ls`
+- **THEN** the turn is in the agent tab, the listing in the shell tab, kernel log lines in the log tab, and F1, F2, F3 show each tab
+
+#### Scenario: Bad value
+- **WHEN** the user types `!write /sys/module/ringzero/parameters/gui maybe`
+- **THEN** the write fails with `invalid argument: gui takes Y or N`
+
+### Requirement: GraphicServer frames
+The GraphicServer SHALL redraw only damaged cells and primitives, at most 60 frames per second, on the boot CPU, and /proc/gs SHALL report frames, damaged pixels, last and max frame time and the server's CPU time. At 1024x768 and up the panels are system, console, events, network and files; below, console and files.
+Source: kernel/src/gs.rs tick, flush, layout, proc
+
+#### Scenario: Stats
+- **WHEN** the GUI is on and the user types `!cat /proc/gs`
+- **THEN** the output has `frames:`, `damaged pixels:`, `frame time:` and `server cpu:` lines

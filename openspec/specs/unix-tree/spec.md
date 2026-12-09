@@ -74,8 +74,16 @@ Source: kernel/src/devfs.rs; kernel/src/wasm.rs path_open, tty_read, dev_read; k
 - **WHEN** python3 reads 512 bytes from /dev/vda
 - **THEN** it gets the FAT boot sector of the disk
 
+### Requirement: Framebuffer info
+/dev/fb0 SHALL read as text (size, pitch, bpp and whether the console or the GraphicServer owns the framebuffer) for the shell's `!cat`, the agent's cat and programs; every write to it SHALL fail as on a read-only file system (programs: EROFS).
+Source: kernel/src/devfs.rs NAMES, writable; kernel/src/fs.rs virt_read; kernel/src/wasm.rs path_open; kernel/src/gs.rs fb0
+
+#### Scenario: Reading it
+- **WHEN** the user types `!cat /dev/fb0`
+- **THEN** the output has a `size: WxH` line and `owner: console` with the GUI off
+
 ### Requirement: Devices are not read by cat
-The shell's `!cat` and the agent's cat SHALL refuse a device file other than /dev/null with `is a device: read it with a program, e.g. head -c 16 /dev/urandom`, and SHALL print nothing for /dev/null.
+The shell's `!cat` and the agent's cat SHALL refuse a device file other than /dev/null and /dev/fb0 with `is a device: read it with a program, e.g. head -c 16 /dev/urandom`, and SHALL print nothing for /dev/null.
 Source: kernel/src/fs.rs DEVICE, virt_read, read; kernel/src/agent.rs fs_tool; kernel/src/shell.rs fs_cmd
 
 #### Scenario: Endless device

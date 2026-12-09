@@ -331,6 +331,7 @@ fn run(prompt: &[u8], o: &Opts) -> Stats {
 pub fn print_speed(s: &Stats) {
     let (pa, pb) = rate(s.n_prompt, s.prefill_us);
     let (da, db) = rate(s.n_gen.saturating_sub(1).max(1), s.decode_us);
+    crate::gs::note_toks(da * 100 + db); // T76a: the left panel's tok/s
     print!("{}", crate::console::sgr(crate::console::DIM)); // T46: statistics in gray, reset at the end of the line
     print!(
         "[prefill] {} tok in {}.{:02} ms ({}.{:02} tok/s)  [decode] {} tok in {}.{:02} ms ({}.{:02} tok/s, output {} ms)  cores {}  ctx {}/{} ({}%)",

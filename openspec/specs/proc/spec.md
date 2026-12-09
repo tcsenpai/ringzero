@@ -7,12 +7,12 @@ The read-only virtual /proc directory (T54, the Unix design principle): which fi
 ## Requirements
 
 ### Requirement: /proc files
-The system SHALL serve a virtual directory /proc with the files cpuinfo, meminfo, uptime, version, devices, kmsg, mounts, judge, agentd/events and bus/pci/devices (directories agentd, bus and bus/pci), generated when read, and SHALL list `proc/` in the root directory.
+The system SHALL serve a virtual directory /proc with the files cpuinfo, meminfo, uptime, version, devices, kmsg, mounts, judge, gs, agentd/events and bus/pci/devices (directories agentd, bus and bus/pci), generated when read, and SHALL list `proc/` in the root directory.
 Source: kernel/src/procfs.rs ENTRIES, entry, list, read; kernel/src/fs.rs list, mount_of
 
 #### Scenario: Listing
 - **WHEN** the user types `!ls /proc`
-- **THEN** the shell lists agentd/, bus/, cpuinfo, devices, judge, kmsg, meminfo, mounts, uptime and version with their sizes
+- **THEN** the shell lists agentd/, bus/, cpuinfo, devices, gs, judge, kmsg, meminfo, mounts, uptime and version with their sizes
 
 #### Scenario: Unknown file
 - **WHEN** a program opens /proc/nope

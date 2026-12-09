@@ -99,6 +99,31 @@ pub fn init(fb: Option<Fb>) {
     c.fb = fb;
 }
 
+/// Width in pixels of one text cell (the console font is monospace).
+pub fn cell_w() -> usize {
+    get_raster_width(W, H)
+}
+
+/// Draw `ch` at pixel (x, y), `fg` blended over `bg` by the glyph's coverage ('€' is outside the font's ranges:
+/// 'C' and '=' overlaid). False when the font has no glyph. T76a: the GraphicServer draws its cells with this too.
+pub fn glyph(fb: &Fb, x: usize, y: usize, ch: char, fg: u32, bg: u32, bold: bool) -> bool {
+    let glyphs = if ch == '€' { ['C', '='] } else { [ch, ch] };
+    let w = if bold { FontWeight::Bold } else { W };
+    let Some(r) = get_raster(glyphs[0], w, H) else { return false };
+    let r2 = get_raster(glyphs[1], w, H).unwrap_or(get_raster(' ', w, H).unwrap());
+    let ch3 = |c: u32| [(c >> 16) as i32, (c >> 8 & 0xFF) as i32, (c & 0xFF) as i32];
+    let (f, b) = (ch3(fg), ch3(bg));
+    for (dy, (row, row2)) in r.rows().zip(r2.rows()).enumerate() {
+        for (dx, (&a, &a2)) in row.iter().zip(row2.iter()).enumerate() {
+            let v = a.max(a2) as i32;
+            let m = |i: usize| (b[i] + (f[i] - b[i]) * v / 255) as u32;
+            let off = (y + dy) * fb.pitch + (x + dx) * 4;
+            unsafe { (fb.addr.add(off) as *mut u32).write_volatile(m(0) << 16 | m(1) << 8 | m(2)) };
+        }
+    }
+    true
+}
+
 impl Console {
     /// ESC [ ... m on the framebuffer: 0 reset, 1 bold, 2 dim, 22 normal, 30-37 / 90-97 / 39 foreground,
     /// 38;5;N and 38;2;R;G;B; anything else (backgrounds, underline) is ignored.
@@ -131,6 +156,9 @@ impl Console {
     }
 
     fn newline(&mut self) {
+        if crate::gs::on() {
+            return crate::gs::newline(); // T76a: the GUI's console tab
+        }
         let Some(fb) = &self.fb else { return };
         let lh = H.val();
         self.x = 0;
@@ -182,6 +210,9 @@ impl Console {
         }
         let cw = get_raster_width(W, H);
         if ch == '\u{8}' || ch == '\u{7f}' {
+            if crate::gs::on() {
+                return crate::gs::backspace();
+            }
             // backspace: step back one cell and blank it
             if self.x >= cw {
                 self.x -= cw;
@@ -199,32 +230,25 @@ impl Console {
         if matches!(ch as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0xFE00..=0xFE0F | 0x200D | 0x2B00..=0x2BFF) {
             return;
         }
-        // '€' is outside the font's ranges: overlay 'C' and '='
-        let glyphs = if ch == '€' { ['C', '='] } else { [ch, ch] };
         let w = if self.bold { FontWeight::Bold } else { W };
-        let Some(r) = get_raster(glyphs[0], w, H) else {
+        if get_raster(if ch == '€' { 'C' } else { ch }, w, H).is_none() {
             if !core::mem::replace(&mut self.missing, true) {
                 self.fb_char('\u{FFFD}');
                 self.missing = true;
             }
             return;
-        };
+        }
         self.missing = false;
-        let r2 = get_raster(glyphs[1], w, H).unwrap_or(get_raster(' ', w, H).unwrap());
+        let k = if self.dim { 5 } else { 8 }; // dim: 5/8 of the color
+        let fg = (self.fg >> 16) * k / 8 << 16 | (self.fg >> 8 & 0xFF) * k / 8 << 8 | (self.fg & 0xFF) * k / 8;
+        if crate::gs::on() {
+            return crate::gs::put(ch, fg, self.bold);
+        }
         if self.x + cw > fb.width {
             self.newline();
         }
         let Some(fb) = &self.fb else { return };
-        let k = if self.dim { 5 } else { 8 }; // dim: 5/8 of the color
-        let (cr, cg, cb) = ((self.fg >> 16) * k / 8, (self.fg >> 8 & 0xFF) * k / 8, (self.fg & 0xFF) * k / 8);
-        for (dy, (row, row2)) in r.rows().zip(r2.rows()).enumerate() {
-            for (dx, (&a, &b)) in row.iter().zip(row2.iter()).enumerate() {
-                let v = a.max(b) as u32;
-                let px = (v * cr / 255) << 16 | (v * cg / 255) << 8 | v * cb / 255;
-                let off = (self.y + dy) * fb.pitch + (self.x + dx) * 4;
-                unsafe { (fb.addr.add(off) as *mut u32).write_volatile(px) };
-            }
-        }
+        glyph(fb, self.x, self.y, ch, fg, 0, self.bold);
         self.x += cw;
     }
 }
@@ -241,6 +265,20 @@ impl Write for Console {
     }
 }
 
+/// T76a: the framebuffer for the GraphicServer (a copy: the console keeps its own for GUI off).
+pub fn fb() -> Option<Fb> {
+    CONSOLE.lock().fb.as_ref().map(|f| Fb { addr: f.addr, width: f.width, height: f.height, pitch: f.pitch, bpp: f.bpp })
+}
+
+/// T76a: back to the raw console after the GUI: a blank screen, the cursor at the top.
+pub fn fb_reset() {
+    let mut c = CONSOLE.lock();
+    if let Some(f) = &c.fb {
+        unsafe { core::ptr::write_bytes(f.addr, 0, f.pitch * f.height) };
+    }
+    (c.x, c.y) = (0, 0);
+}
+
 /// /proc/devices: (serial console present, framebuffer width, height, bpp).
 pub fn devices() -> (bool, Option<(usize, usize, usize)>) {
     let c = CONSOLE.lock();
@@ -255,11 +293,13 @@ pub fn print(args: fmt::Arguments) {
         unsafe { CONSOLE.force_unlock() };
         let _ = CONSOLE.lock().write_fmt(args);
     }
+    crate::gs::tick();
 }
 
 /// T112 fault dump only (fault.rs, other CPUs halted): the framebuffer part of a write, the lock forced open
 /// first because the faulting code may have held it.
 pub unsafe fn fb_force(s: &str) {
+    crate::gs::ON.store(false, Relaxed); // T76a: the dump goes straight to the framebuffer, over the GUI
     unsafe { CONSOLE.force_unlock() };
     let mut c = CONSOLE.lock();
     for ch in s.chars() {
@@ -312,6 +352,8 @@ pub fn write_bytes(b: &[u8]) {
             c.fb_char(ch);
         }
     }
+    drop(c);
+    crate::gs::tick();
 }
 
 /// Clear the framebuffer and the serial terminal (ANSI), cursor home.
@@ -320,7 +362,9 @@ pub fn clear_screen() {
     if let Some(sp) = &mut c.serial {
         sp.inner_mut().send_bytes_exact(b"\x1b[2J\x1b[H");
     }
-    if let Some(f) = &c.fb {
+    if crate::gs::on() {
+        crate::gs::clear(); // T76a: the console tab the output goes to
+    } else if let Some(f) = &c.fb {
         unsafe { core::ptr::write_bytes(f.addr, 0, f.pitch * f.height) };
     }
     c.x = 0;

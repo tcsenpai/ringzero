@@ -110,6 +110,9 @@ FAULTTEST ?=
 # open-gpu-kernel-modules 610.43.02 tree (booter blobs), GGUF= the GPU model (Qwen3.5 GGUF, Q8_0). GPU_CMDLINE=
 # goes on the kernel command line (gpu=off, gpu=probe, gpu.poweroff). Use with MANUAL_VECTORS=0.
 GPU ?=
+# T76a: words for the kernel command line of every build (gui: the GraphicServer desktop from boot; gui.bench adds
+# its frame-time bench to the kernel log)
+CMDLINE ?=
 ifeq ($(GPU),1)
 GPU_DIR := $(abspath $(BUILD)/gpu)
 GPU_PRE := bash gpu/build.sh $(GPU_DIR) $(NVIDIA_SRC) &&
@@ -152,7 +155,7 @@ iso: kernel $(BUILD)/limine/limine
 	$(if $(filter 1,$(GPU)),test -s "$(GSP_FIRMWARE)" && test -s "$(GGUF)" && \
 	    cp --reflink=auto $(GSP_FIRMWARE) $(BUILD)/iso_root/boot/gsp.bin && cp --reflink=auto $(GGUF) $(BUILD)/iso_root/boot/model.gguf && \
 	    printf '    module_path: boot():/boot/gsp.bin\n    module_string: gsp\n    module_path: boot():/boot/model.gguf\n    module_string: gguf\n' >> $(BUILD)/iso_root/boot/limine/limine.conf)
-	$(if $(GPU_CMDLINE),printf '    cmdline: $(GPU_CMDLINE)\n' >> $(BUILD)/iso_root/boot/limine/limine.conf)
+	$(if $(strip $(CMDLINE) $(GPU_CMDLINE)),printf '    cmdline: $(strip $(CMDLINE) $(GPU_CMDLINE))\n' >> $(BUILD)/iso_root/boot/limine/limine.conf)
 	cp $(BUILD)/limine/BOOTX64.EFI $(BUILD)/iso_root/EFI/BOOT/
 	xorriso -as mkisofs -iso-level 3 -R -r -J -b boot/limine/limine-bios-cd.bin \
 	    -no-emul-boot -boot-load-size 4 -boot-info-table \

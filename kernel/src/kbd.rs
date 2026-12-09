@@ -45,6 +45,8 @@ pub static LAYOUTS: [Layout; 2] = [
 /// Arrow keys (history), private-use chars the shell turns into ESC [ A / ESC [ B.
 pub const UP: char = '\u{E000}';
 pub const DOWN: char = '\u{E001}';
+/// T76a: F1, F2, F3 show the GUI's console tabs (agent, shell, log).
+pub const F1: char = '\u{E002}';
 
 static mut LAYOUT: usize = 1; // default: it
 static mut SHIFT: bool = false;
@@ -108,6 +110,7 @@ pub fn getc() -> Option<char> {
             (true, 0x1C) => return Some('\n'), // keypad enter
             (true, 0x48) => return Some(UP),
             (true, 0x50) => return Some(DOWN),
+            (false, 0x3B..=0x3D) => return char::from_u32(F1 as u32 + sc as u32 - 0x3B),
             (true, _) => {}                    // shortcut: left/right and other extended keys ignored
             (false, s) if s < 0x80 => {
                 let c = lookup(s);
