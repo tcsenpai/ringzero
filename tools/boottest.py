@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """boottest.py ISO bios|uefi OUTDIR [SMP] [CMD ...] : boot ISO in QEMU/KVM headless (guest RAM MEM=6G, the
 default since the embedder), log serial with host timestamps, type each CMD at the ringzero prompt (one per prompt), stop at the prompt after the
-last CMD ("CMD ^C3" sends Ctrl-C 3 s after CMD) (or at PANIC/EXCEPTION/M0 FAIL, or 900 s), save a screenshot as PNG. DISK=build/disk.img attaches a
+last CMD ("CMD ^C3" sends Ctrl-C 3 s after CMD, "WAIT N" sends nothing for N s; CONFIRM=n answers y/N questions no) (or at PANIC/EXCEPTION/M0 FAIL, or 900 s), save a screenshot as PNG. DISK=build/disk.img attaches a
 virtio-blk data disk like the make run targets."""
 import os, re, shutil, socket, subprocess, sys, time
 from screenshot import mon, ppm_to_png
@@ -32,7 +32,7 @@ while ser is None and time.time() - t0 < 10:
     try: ser = socket.socket(socket.AF_UNIX); ser.connect(ser_path)
     except OSError: ser = None; time.sleep(0.1)
 ser.settimeout(0.05)
-buf, stamps, prompts, sent = b"", [], 0, 0
+buf, stamps, prompts, sent, answered, wait_until = b"", [], 0, 0, 0, 0
 tlog, last_rx = open(f"{out}/timed.log", "w"), time.time()
 while time.time() - t0 < 900 and p.poll() is None:
     try:
@@ -48,10 +48,18 @@ while time.time() - t0 < 900 and p.poll() is None:
     # T112: every fault dump (exception or panic) ends with "-> halt": stop there, not at its first line
     if any(k in text for k in ("-> halt", "M0 FAIL", "model_init failed")): break
     if stamps and time.time() - last_rx > 180: break  # silent for 3 min after output started: hung
+    # T21: CONFIRM=n answers every y/N question no (never yes: the human gate stays closed in tests)
+    if os.environ.get("CONFIRM") == "n" and text.count("[y/N]") > answered:
+        answered = text.count("[y/N]"); time.sleep(0.5); ser.sendall(b"n\r")
     n_prompts = len(re.findall(r"ringzero(?:\[[^\]\n]*\])?> ", text))
-    if n_prompts > prompts:
+    if wait_until and time.time() >= wait_until and re.search(r"ringzero(?:\[[^\]\n]*\])?> $", text):
+        wait_until, prompts = 0, n_prompts - 1  # idle at a prompt again: handle it as a new one
+    if n_prompts > prompts and not wait_until:
         prompts = n_prompts
-        if sent < len(cmds):
+        if sent < len(cmds) and cmds[sent].startswith("WAIT "):
+            # T21 "WAIT N": send nothing for N s, then go on at the next idle prompt (kernel event turns run meanwhile)
+            wait_until = time.time() + float(cmds[sent][5:]); sent += 1
+        elif sent < len(cmds):
             c, _, k = cmds[sent].partition(" ^C")  # "CMD ^C3": type CMD, then Ctrl-C after 3 s
             time.sleep(0.2); ser.sendall((c + "\r").encode()); sent += 1
             if k: time.sleep(float(k)); ser.sendall(b"\x03")

@@ -892,7 +892,7 @@ pub fn ask(q: &str) {
     }
     slot.lines().skip(1).for_each(|l| println!("{}[memory] {}{}", crate::console::sgr(crate::console::DIM), l, crate::console::sgr(crate::console::RESET)));
     crate::agentd::on_user(q);
-    let mut turn = Turn { taint: slot_file(&slot).map(|p| alloc::format!("was shown {} from memory", p)), read: alloc::vec::Vec::new(), gate: None };
+    let mut turn = Turn { taint: crate::event::taint().or(slot_file(&slot).map(|p| alloc::format!("was shown {} from memory", p))), read: alloc::vec::Vec::new(), gate: None };
     unsafe { crate::wasm::TURN_YES = false };
     let mut data = alloc::vec::Vec::new(); // T131: byte ranges of t that are data, not template
     t.push(b"<|im_start|>user\n");
@@ -1012,6 +1012,8 @@ pub fn ask(q: &str) {
                     let _ = write!(res, "error: not run: this exact call already ran in this turn. Answer the user now from the results above");
                     last_round = round + 1;
                     judge_log(2, "repeated call after the hint: not run, the agent answers");
+                } else if let Some(e) = crate::event::deny(c.name) {
+                    let _ = write!(res, "{}", e); // T21: a kernel event turn calls only its declared tools
                 } else if validate(&c, res).is_some() {
                     let mut out = Outcome::Refused;
                     // M4.7a: a value the grammar had to choose is a guess; tools that change the machine do not run it

@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod agent;
 mod agentd;
+mod event; // T21 kernel events for the agent
 mod blk;
 mod console;
 mod embed;
@@ -414,6 +415,7 @@ extern "C" fn kmain() -> ! {
         klog!(b'I', "index: file indexer self-test (chunker, path checks) {}", if fidx::selftest() { "PASS" } else { "FAIL" });
         klog!(b'I', "agentd: self-test (record codec + torn tail, fact validation, grounding, calendar) {}",
             if mstore::selftest() && agentd::selftest() { "PASS" } else { "FAIL" });
+        klog!(b'I', "event: self-test (payload filter rules, policy table, parameters) {}", if event::selftest() { "PASS" } else { "FAIL" });
         agentd::init(); // stores recovered, index loaded or rebuilt, files compared with the saved index
         llm::selftest(); // the 2B's golden test runs after the context swap round trip of the boot check
         klog!(b'I', "bench: 64-token decode, prompt \"Explain how a CPU cache works in 3 concise sentences.\"");

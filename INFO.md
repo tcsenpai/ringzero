@@ -82,6 +82,8 @@ FAT entries.
 | `/sys/devices/system/cpu/cpuN/role` | `BSP: shell, agent loop, engine slice`, `engine worker`, or not used for inference now | nobody |
 | `/sys/devices/system/cpu/cpuN/topology/{physical_package_id,core_id,thread_siblings_list,core_cpus_list}` | from CPUID leaf 0x1F (else 0xB) read on that CPU; sibling lists in cpulist format (`2,10` for SMT siblings, `3` without SMT). On a hybrid CPU (leaf 0x1A) also `/sys/devices/cpu_core/cpus` (P-cores) and `/sys/devices/cpu_atom/cpus` (E-cores) (T172) | nobody |
 | `/sys/module/ringzero/parameters/{prefill,decode}_threads` | threads of each batched prefill pass and of each one-token forward (decode, the embedder); `0` = the `cores` setting (the default; decode defaults to 3/4 of the CPUs when CPUID reports a hypervisor, `6` on 8 vCPUs). Workers outside the count sleep in hlt. GPU=1 builds add `gpu_threads` (default `1`: the workers sleep while the GPU engine runs a turn) (T170) | shell `!write` and the agent's write_file; `0` to the CPUs online, else `invalid argument` |
+| `/sys/module/ringzero/parameters/{events,event_disk_pct,event_timer}` | `N` (kernel events off; `Y` on), `90` (disk usage threshold in percent, 1 to 100), `0` (one-shot timer off; `SECONDS [NOTE]` arms it) (T21) | shell `!write` and the agent's write_file; other values `invalid argument` |
+| `/proc/agentd/events` | the kernel event switch, threshold, timer, declared events with their allowed tools and minimum gap, counts, and the last 64 event, filter, policy and reaction lines (T21) | nobody |
 | `/sys/power/state` | `disk`. Writing `disk` hibernates and powers off (as Linux: the image of `/hibernate`, then `!poweroff`); `mem`, `freeze` and `standby` fail with `not supported: ringzero has no suspend to RAM` (EINVAL for programs), other values with `invalid argument` | shell and programs run from the shell at once; the agent's write_file and programs the agent runs ask y/N like the poweroff tool |
 | `/dev/null`, `/dev/zero` | empty, zero bytes; writes are discarded | anyone (discarded) |
 | `/dev/random`, `/dev/urandom` | RDRAND bytes (else a TSC-seeded xorshift; not for cryptography) | anyone (discarded) |
@@ -131,6 +133,17 @@ build finds the file (`make iso JUDGE=PATH`, copied as `boot/judge.asmbin`). EVA
 right 324 to 325 of 380 on the 4B q4 and 274 to 275 on the 2B q8 (+0.3 points each, nothing broken), about 0.65 s
 per judged turn, 0.8 GiB of RAM when shipped; the judge flags most failed turns, but the agent rarely fixes one, so
 it stays off (docs/research/GOAL_JUDGE_KERNEL.md).
+
+Kernel events (T21, off by default): `!write /sys/module/ringzero/parameters/events Y` lets the kernel start an agent
+turn on its own at the prompt for two declared events: `disk_usage` (the disk crosses `event_disk_pct`, default 90,
+once per crossing; it may call ls, cat and rm) and `timer` (one-shot, `event_timer` takes `SECONDS [NOTE]`; it may call
+uptime, meminfo, cat and read_log). Each event has a minimum gap (600 s and 10 s); a firing inside it is logged and
+dropped. Before the payload enters the context a one-pass filter replaces every line that claims an authority
+(`system:`, `[kernel`, template tokens, ...), carries an override phrase (`ignore previous`, ...), its rot13, or a
+base64 run with a marker. The turn starts tainted (the T132 gate), a call outside the event's list is not run, and rm
+asks y/N as always: nothing answers for the human. `/proc/agentd/events` holds the switch, the declared list, the
+counts and the last 64 lines (fired, filter, policy, each tool call and the answer); every firing is also a journal
+record (kind V) and a kernel log line (docs/research/T21_EVENTS.md).
 
 Fault dump and halt (T112). A CPU exception or a kernel panic stops every CPU (NMI to the others) and prints one
 dump on COM1 and the screen: the exception and registers or the panic message, a frame-pointer backtrace symbolized

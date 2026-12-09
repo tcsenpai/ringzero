@@ -305,6 +305,10 @@ pub fn readline(buf: &mut [u8], prompt: Option<&str>) -> usize {
                 }
             }
             // at the shell prompt only (not in a y/N question): one slice of agentd's idle work, ended by any input
+            if prompt.is_some() && n == 0 && crate::event::poll() {
+                println!("");
+                return 0; // T21: run() delivers the event's message
+            }
             if prompt.is_some() && crate::agentd::idle(&mut input_waiting) {
                 continue;
             }
@@ -875,6 +879,10 @@ pub fn run() -> ! {
         let n = readline(line, Some(prompt.as_str()));
         let s = core::str::from_utf8(&line[..n]).unwrap_or("").trim();
         if s.is_empty() {
+            if let Some(m) = crate::event::take() {
+                agent::ask(&m); // T21: a kernel event, through the agent's own turn (policy and y/N inside)
+                crate::event::done();
+            }
             continue;
         }
         let pre = pre_of(s.as_bytes()[0]);

@@ -711,6 +711,11 @@ fn said_end() {
     }
 }
 
+/// T21: a kernel event fired (journal kind V: kept across reboots, ignored by the replay).
+pub fn on_event(p: &str) {
+    append(0, b'V', p);
+}
+
 /// A user turn starts (journal + grounding text for facts).
 pub fn on_user(q: &str) {
     let s = st();
@@ -722,10 +727,12 @@ pub fn on_user(q: &str) {
     s.session_turns += 1;
 }
 pub fn on_tool(name: &str, res: &str) {
+    crate::event::on_tool(name, res);
     said_tool(name);
     append(0, b'T', &format!("{} -> {}", name, &res[..crate::agent::floor_char(res, 1024)]));
 }
 pub fn on_answer(a: &str) {
+    crate::event::on_answer(a);
     if !a.is_empty() {
         append(0, b'A', a);
     }

@@ -9,11 +9,11 @@ use core::sync::atomic::Ordering::Relaxed;
 
 /// Every entry under /proc; a trailing '/' is a directory.
 #[cfg(not(feature = "gpu"))]
-const ENTRIES: [&str; 14] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "bus/", "bus/pci/", "bus/pci/devices",
+const ENTRIES: [&str; 16] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "agentd/", "agentd/events", "bus/", "bus/pci/", "bus/pci/devices",
     "net/", "net/dev", "net/route"];
 /// T166: GPU=1 builds add the NVIDIA driver files (Linux's /proc/driver/nvidia layout, one GPU)
 #[cfg(feature = "gpu")]
-const ENTRIES: [&str; 19] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "bus/", "bus/pci/", "bus/pci/devices",
+const ENTRIES: [&str; 21] = ["cpuinfo", "meminfo", "uptime", "version", "devices", "kmsg", "mounts", "judge", "agentd/", "agentd/events", "bus/", "bus/pci/", "bus/pci/devices",
     "net/", "net/dev", "net/route", "driver/", "driver/nvidia/", "driver/nvidia/information", "driver/nvidia/log", "driver/nvidia/decode_stats"];
 
 /// (is_dir, size) of a path inside /proc ("" = /proc), or None if it does not exist.
@@ -54,6 +54,7 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
         }
         "devices" => devices(&mut o),
         "judge" => crate::judge::proc(&mut o), // T109: the goal judge's switch and its last verdicts
+        "agentd/events" => crate::event::proc(&mut o), // T21: kernel events, their filter, policy and reaction lines
         "bus/pci/devices" => pci(&mut o),
         "net/dev" => crate::net::proc_dev(&mut o), // E8
         "net/route" => crate::net::proc_route(&mut o),

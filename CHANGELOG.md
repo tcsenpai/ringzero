@@ -9,6 +9,7 @@ collects what is on `main` and not yet released, so the next release notes can b
 |---|---|---|
 | Per-phase engine thread counts (T170) | `/sys/module/ringzero/parameters/{prefill,decode}_threads` (and `gpu_threads` in GPU builds) set the cores of the prompt pass and of token-by-token decoding; the cores left out sleep. Under a hypervisor decode uses 3/4 of the CPUs by default; GPU turns let every worker sleep | 8 vCPUs: decode +3.0% (2B q8) and +4.7% (4B q4) with spare host cores, 2.2x on 6 shared host cores; prefill unchanged by default (6 threads: 3.8x on 6 shared host cores). Same state hashes for every count (docs/research/MT_CORES.md) |
 | Function jobs on the worker pool (T171) | the memory index's BM25 passes run on every core | `/search` over 435 entries: 936 us -> 210 us, same hits |
+| Kernel events (T21) | with `/sys/module/ringzero/parameters/events` set to Y, a disk crossing `event_disk_pct` (default 90) or an expired `event_timer` starts an agent turn by itself: declared events, per-event allowed tools, a minimum gap, a payload filter against injected instructions, y/N kept for changes; `/proc/agentd/events` logs each step | functional (docs/research/T21_EVENTS.md) |
 | CPU topology files (T172) | `/sys/devices/system/cpu/cpuN/topology/*`, P/E core lists on hybrid CPUs, physical id, core id and apicid in /proc/cpuinfo | functional |
 
 ## 0.1.3 "Think Twice"
