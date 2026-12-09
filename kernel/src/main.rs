@@ -374,6 +374,9 @@ extern "C" fn kmain() -> ! {
     klog!(b'I', "fault: stack guard pages: boot stack {}, run stack {}, {} AP stacks; exceptions on per-CPU IST stacks",
         if gb { "yes" } else { "no" }, if gr { "yes" } else { "no" }, ga);
     klog!(b'I', "proc: /proc path table self-test {}", if procfs::selftest() { "PASS" } else { "FAIL" });
+    let (ok, tids) = smp::run_selftest(); // T171
+    klog!(b'I', "smp:  function job self-test (10007 indices, 1..{} threads, chunks taken by threads {:#x}) {}",
+        smp::MAX_THREADS.load(core::sync::atomic::Ordering::Relaxed), tids, if ok { "PASS" } else { "FAIL" });
     klog!(b'I', "http: URL parser and chunked decoder self-test {}", if http::selftest() { "PASS" } else { "FAIL" });
 
     // ---- engine ABI test, model, golden self-test, REPL ----

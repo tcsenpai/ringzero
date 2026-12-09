@@ -17,6 +17,7 @@ unsafe extern "C" {
     static tp_wakeups: u64;
     static mut tp_excl_park: u32;
     static mut tp_done_arr: [u8; 64 * 64];
+    fn tp_run(f: extern "C" fn(u64, u64, u64, u64), ctx: u64, n: u64);
 }
 
 pub static TSC_HZ: AtomicU64 = AtomicU64::new(0);
@@ -239,6 +240,45 @@ fn apply(n: u64) {
             core::hint::spin_loop();
         }
     }
+}
+
+/// T171: f(ctx, lo, hi, tid) over chunks [lo, hi) of [0, n) on every thread in use (engine/smp.asm job kind 3),
+/// BSP only, between engine calls. f runs on the APs too: no heap, no locks, at most a few KiB of stack (64 KiB AP
+/// stacks), no engine call, and it writes only the outputs of its own range, so the result does not depend on the
+/// thread count or the split.
+pub fn run(n: u64, ctx: u64, f: extern "C" fn(u64, u64, u64, u64)) {
+    if n > 0 {
+        unsafe { tp_run(f, ctx, n) };
+    }
+}
+
+/// T171 self-test job: out[i] = i * 2654435761 + 1 for i in [lo, hi), and the threads that took a chunk.
+extern "C" fn st_fill(c: u64, lo: u64, hi: u64, tid: u64) {
+    let out = c as *mut u64;
+    for i in lo..hi {
+        unsafe { out.add(i as usize).write_volatile(i.wrapping_mul(2654435761) + 1) };
+    }
+    ST_TIDS.fetch_or(1 << tid, Relaxed);
+}
+static ST_TIDS: AtomicU64 = AtomicU64::new(0);
+
+/// Boot self-test of the function job: every index written once with its own value, at every thread count
+/// 1..=MAX_THREADS; returns (pass, bit mask of the threads that took a chunk at the full count).
+pub fn run_selftest() -> (bool, u64) {
+    const N: usize = 10_007; // prime: chunks of uneven length
+    static mut OUT: [u64; N] = [0; N];
+    let out = unsafe { &mut *addr_of_mut!(OUT) };
+    let (base, mut ok, mut mask) = (base_threads(), true, 0);
+    for k in 1..=MAX_THREADS.load(Relaxed) {
+        apply(k);
+        out.fill(0);
+        ST_TIDS.store(0, Relaxed);
+        run(N as u64, out.as_mut_ptr() as u64, st_fill);
+        ok &= out.iter().enumerate().all(|(i, &v)| v == (i as u64).wrapping_mul(2654435761) + 1);
+        mask = ST_TIDS.load(Relaxed);
+    }
+    apply(base);
+    (ok, mask)
 }
 
 /// Release every AP into the asm worker loop. Returns the number of worker threads (BSP included).

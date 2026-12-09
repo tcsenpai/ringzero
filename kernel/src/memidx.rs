@@ -281,35 +281,79 @@ fn ln(x: f64) -> f64 {
     e as f64 * core::f64::consts::LN_2 + 2.0 * s
 }
 
-/// BM25 of every document into BM; returns (top doc, top score, second score, top doc has every query term).
-fn bm25(q: &str) -> (usize, f32, f32, bool) {
-    let x = ix();
-    let mut qt = [[0u8; 64]; QT];
-    let mut ql = [0usize; QT];
-    let mut nq = 0;
-    words(q, |w| {
-        if nq < QT {
-            qt[nq][..w.len()].copy_from_slice(w);
-            ql[nq] = w.len();
-            nq += 1;
-        }
-    });
-    let (tf, dl, bm) = unsafe { (&mut *core::ptr::addr_of_mut!(TF), &mut *core::ptr::addr_of_mut!(DL), &mut *core::ptr::addr_of_mut!(BM)) };
-    let mut df = [0u32; QT];
-    let mut total = 0u64;
-    for d in 0..x.n {
-        tf[d][..nq].fill(0);
+/// T171: the query terms, read by every pool thread of the BM25 scan.
+struct Terms {
+    qt: [[u8; 64]; QT],
+    ql: [usize; QT],
+    nq: usize,
+}
+
+/// T171 pool job (smp::run, runs on the APs): term counts and length of documents [lo, hi) into TF and DL.
+extern "C" fn bm25_tf(c: u64, lo: u64, hi: u64, _tid: u64) {
+    let q = unsafe { &*(c as *const Terms) };
+    for d in lo as usize..hi as usize {
+        let tf = unsafe { &mut (*core::ptr::addr_of_mut!(TF))[d] }; // row d belongs to this range only
+        tf[..q.nq].fill(0);
         let mut n = 0u32;
         words(text(d), |w| {
             n += 1;
-            for t in 0..nq {
-                if &qt[t][..ql[t]] == w {
-                    tf[d][t] = tf[d][t].saturating_add(1);
+            for t in 0..q.nq {
+                if &q.qt[t][..q.ql[t]] == w {
+                    tf[t] = tf[t].saturating_add(1);
                 }
             }
         });
-        dl[d] = n.min(u16::MAX as u32) as u16;
-        total += n as u64;
+        unsafe { (*core::ptr::addr_of_mut!(DL))[d] = n.min(u16::MAX as u32) as u16 };
+    }
+}
+
+struct Idf {
+    idf: [f64; QT],
+    nq: usize,
+    avg: f64,
+}
+
+/// T171: the f64 BM25 score of each document (the top-2 pick compares these, as before the pool).
+static mut S64: [f64; CAP] = [0.0; CAP];
+
+/// T171 pool job: BM25 of documents [lo, hi) into S64 and BM.
+extern "C" fn bm25_score(c: u64, lo: u64, hi: u64, _tid: u64) {
+    let q = unsafe { &*(c as *const Idf) };
+    let (tf, dl) = unsafe { (&*core::ptr::addr_of!(TF), &*core::ptr::addr_of!(DL)) };
+    for d in lo as usize..hi as usize {
+        let mut s = 0.0f64;
+        for t in 0..q.nq {
+            let f = tf[d][t] as f64;
+            if f > 0.0 {
+                s += q.idf[t] * f * (K1 + 1.0) / (f + K1 * (1.0 - B + B * dl[d] as f64 / q.avg));
+            }
+        }
+        unsafe {
+            (*core::ptr::addr_of_mut!(S64))[d] = s;
+            (*core::ptr::addr_of_mut!(BM))[d] = s as f32;
+        }
+    }
+}
+
+/// BM25 of every document into BM; returns (top doc, top score, second score, top doc has every query term).
+/// T171: the two per-document passes run on the worker pool (smp::run); the sums and the top-2 pick stay serial.
+fn bm25(q: &str) -> (usize, f32, f32, bool) {
+    let x = ix();
+    let mut tq = Terms { qt: [[0u8; 64]; QT], ql: [0; QT], nq: 0 };
+    words(q, |w| {
+        if tq.nq < QT {
+            tq.qt[tq.nq][..w.len()].copy_from_slice(w);
+            tq.ql[tq.nq] = w.len();
+            tq.nq += 1;
+        }
+    });
+    let nq = tq.nq;
+    smp::run(x.n as u64, &tq as *const Terms as u64, bm25_tf);
+    let (tf, dl) = unsafe { (&*core::ptr::addr_of!(TF), &*core::ptr::addr_of!(DL)) };
+    let mut df = [0u32; QT];
+    let mut total = 0u64;
+    for d in 0..x.n {
+        total += dl[d] as u64;
         for t in 0..nq {
             df[t] += (tf[d][t] > 0) as u32;
         }
@@ -317,16 +361,11 @@ fn bm25(q: &str) -> (usize, f32, f32, bool) {
     let avg = (total as f64 / x.n.max(1) as f64).max(1.0);
     let nd = x.n as f64;
     let idf: [f64; QT] = core::array::from_fn(|t| if t < nq && df[t] > 0 { ln(1.0 + (nd - df[t] as f64 + 0.5) / (df[t] as f64 + 0.5)) } else { 0.0 });
+    let iq = Idf { idf, nq, avg };
+    smp::run(x.n as u64, &iq as *const Idf as u64, bm25_score);
+    let s64 = unsafe { &*core::ptr::addr_of!(S64) };
     let (mut top, mut s1, mut s2) = (0usize, 0.0f64, 0.0f64);
-    for d in 0..x.n {
-        let mut s = 0.0f64;
-        for t in 0..nq {
-            let f = tf[d][t] as f64;
-            if f > 0.0 {
-                s += idf[t] * f * (K1 + 1.0) / (f + K1 * (1.0 - B + B * dl[d] as f64 / avg));
-            }
-        }
-        bm[d] = s as f32;
+    for (d, &s) in s64[..x.n].iter().enumerate() {
         if s > s1 {
             (s2, s1, top) = (s1, s, d);
         } else if s > s2 {

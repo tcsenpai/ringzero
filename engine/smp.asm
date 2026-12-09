@@ -14,6 +14,9 @@
 ;     raises tp_n_threads it clears the worker's resync word (dword +4 of its tp_done_arr line); the worker
 ;     adopts the current tp_gen and sets the word to 1, and the BSP waits for that before the next job, so a
 ;     worker that slept through jobs never latches a stale generation (smp.rs set_threads).
+;   - T171: job kind tp_K = 3 (tp_run): calls the function in tp_W as f(ctx = tp_x, lo, hi, tid) on each chunk
+;     [lo, hi) of [0, tp_M). The function runs on the APs: no heap, no locks, 64 KiB stack, and it writes only
+;     the outputs of its own range, so the result does not depend on the split (smp.rs run).
 ; The partitioning and the job protocol (tp_gen / tp_done_arr) are unchanged, so results stay
 ; bit-identical across core counts.
 
@@ -65,6 +68,8 @@ extern deltanet_heads_range
     mov     rcx, [rel tp_K]
     cmp     rcx, 2
     jb      %%nocap                     ; 0 attention, 1 DeltaNet heads: no weight rows
+    cmp     rcx, 3
+    je      %%nocap                     ; 3 function job (T171): no weight rows
 %if FAST_Q8
     jne     %%k
     mov     rcx, [rel bmm_k]
@@ -94,6 +99,7 @@ section .text
 
 global ap_limine_entry
 global tp_matmul_q8_0
+global tp_run
 %if FAST_Q8
 global tp_gqa_attn
 global tp_matmul_q8_0_batch
@@ -214,6 +220,8 @@ ap_limine_entry:
     cmp     rcx, 2
     je      .run_bmm
 %endif
+    cmp     rcx, 3
+    je      .run_fn
     mov     r8,  r14                    ; r0
     mov     r9,  r15                    ; r1
     call    matmul_q8_0_range
@@ -238,6 +246,15 @@ ap_limine_entry:
     call    matmul_q8_0_batch_range
     jmp     .grab
 %endif
+
+.run_fn:                                ; K == 3 (T171): f(ctx, lo, hi, tid)
+    mov     rax, rdi
+    mov     rdi, rsi
+    mov     rsi, r14
+    mov     rdx, r15
+    mov     rcx, r12
+    call    rax
+    jmp     .grab
 
 .job_done:
     ; Lock-free TSO release store to this core's private 64B cache line
@@ -359,7 +376,17 @@ tp_matmul_q8_0:
     cmp     rcx, 2
     je      .bsp_bmm
 %endif
+    cmp     rcx, 3
+    je      .bsp_fn
     call    matmul_q8_0_range           ; r8 = r0, r9 = r1
+    jmp     .bsp_grab
+.bsp_fn:                                ; T171: f(ctx, lo, hi, tid 0)
+    mov     rax, rdi
+    mov     rdi, rsi
+    mov     rsi, r8
+    mov     rdx, r9
+    xor     ecx, ecx
+    call    rax
     jmp     .bsp_grab
 %if FAST_Q8
 .bsp_attn:
@@ -412,6 +439,34 @@ tp_matmul_q8_0:
     mov     rcx, r8                     ; K
     xor     r8d, r8d                    ; r0 = 0
     jmp     matmul_q8_0_range
+
+; ----------------------------------------------------------------------------
+; T171: void tp_run(void (*f)(uint64 ctx, uint64 lo, uint64 hi, uint64 tid), uint64 ctx, uint64 n)
+; Job kind tp_K = 3: f over chunks of [0, n) on every thread in use (single thread: one call f(ctx, 0, n, 0)).
+; ----------------------------------------------------------------------------
+tp_run:
+    mov     rax, [rel tp_n_threads]
+    cmp     rax, 1
+    jle     .fn_single
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rax
+    mov     [rel tp_W], rdi
+    mov     [rel tp_x], rsi
+    mov     [rel tp_M], rdx
+    mov     qword [rel tp_K], 3
+    TP_CHUNKS
+    mov     r12d, 1
+    lock xadd dword [rel tp_gen], r12d
+    inc     r12d
+    jmp     tp_matmul_q8_0.run_bsp_slice
+.fn_single:
+    mov     rax, rdi
+    mov     rdi, rsi                    ; ctx
+    xor     esi, esi                    ; lo = 0, hi = n (rdx)
+    xor     ecx, ecx                    ; tid 0
+    jmp     rax
 
 %if FAST_Q8
 ; ----------------------------------------------------------------------------
