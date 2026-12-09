@@ -674,8 +674,9 @@ pub fn agent_check() {
         let fb_ok = fell_back && h_fb == h_ref;
         pass &= fb_ok;
         let t = |m: usize| times[m].iter().map(|&u| ms(u)).collect::<Vec<_>>();
-        klog!(b'I', "gpu: agent check {:?}: context ids cpu {} gpu {}, {} ({} same before the first difference); turn ms cpu {:?} gpu {:?}",
-            conv[0], ids[0].len(), ids[1].len(), if ids[0] == ids[1] { "identical" } else { "DIFFER" }, same, t(0), t(1));
+        let fnv = |v: &[u32]| v.iter().fold(0xcbf29ce484222325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100000001b3));
+        klog!(b'I', "gpu: agent check {:?}: context ids cpu {} gpu {}, {} ({} same before the first difference); turn ms cpu {:?} gpu {:?}; ids fnv cpu {:#x} gpu {:#x}",
+            conv[0], ids[0].len(), ids[1].len(), if ids[0] == ids[1] { "identical" } else { "DIFFER" }, same, t(0), t(1), fnv(&ids[0]), fnv(&ids[1]));
         klog!(b'I', "gpu: agent check fallback: injected failure {}, turn ms {:?}, CPU state {} a CPU replay of its {} ids (fnv {:#x} / {:#x})",
             if fell_back { "taken over by the CPU" } else { "NOT taken" }, t(2), if h_fb == h_ref { "equals" } else { "DIFFERS from" },
             ids[2].len(), h_fb, h_ref);
@@ -695,19 +696,7 @@ pub fn long_check() {
     if !ready() || !cmdline_has("gpu.longcheck") {
         return;
     }
-    let mut seq: Vec<u32> = crate::agent::prefix_tokens().to_vec();
-    let mut buf = alloc::vec![0u32; 8192];
-    let n = llm::encode(b"<|im_end|>\n<|im_start|>user\nWhat is 17 times 23? Answer with the number only.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", &mut buf);
-    seq.extend_from_slice(&buf[..n]);
-    let dec = seq.len(); // the answer's first token is picked from the logits after these ids
-    let n = llm::encode(b"<|im_end|>\n<|im_start|>user\nRead this text, then continue it.\n\n", &mut buf);
-    seq.extend_from_slice(&buf[..n]);
-    let n = llm::encode_plain(llm::FILL_TEXT, &mut buf);
-    let mut k = 0;
-    while seq.len() < 4100 {
-        seq.push(buf[k % n]);
-        k += 1;
-    }
+    let (seq, dec) = long_seq();
     let sn = llm::logits().len();
     let v = vocab();
     let m = sn.min(v);
@@ -816,6 +805,78 @@ pub fn long_check() {
     }
     op(0, 0, 0);
     klog!(b'I', "gpu: long check done");
+}
+
+/// F20 measurement (kernel command line `gpu.detcheck`, after agent::init): the GPU engine on fixed ids, three
+/// runs from a reset, FNV-1a of the whole logits buffer after every engine step (prefill chunks as the agent does
+/// them, single-id prefills, 64 decode steps, a long prefill to 4096, decode steps above it). Run 3 comes after a
+/// run on other ids, so VRAM left over from earlier sequences differs. Bit-exact runs print the same hashes, in
+/// one boot and from boot to boot.
+pub fn det_check() {
+    if !ready() || !cmdline_has("gpu.detcheck") {
+        return;
+    }
+    let (seq, dec) = long_seq();
+    let mut g = alloc::vec![0f32; vocab()];
+    let fnv = |l: &[f32]| l.iter().fold(0xcbf29ce484222325u64, |h, x| {
+        x.to_bits().to_le_bytes().iter().fold(h, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+    });
+    let mut runs: Vec<Vec<u64>> = Vec::new();
+    for r in 0..3 {
+        if r == 2 {
+            // other ids first: KV rows and scratch hold other values when run 3 starts
+            let ok = op(0, 0, 0).is_some() && op(24, seq[100..].as_ptr() as u64, 3000).is_some() && op(32, 0, 0).is_some();
+            if !ok {
+                return klog!(b'E', "gpu: det check: engine failed in the dirtying run");
+            }
+        }
+        let mut h: Vec<u64> = Vec::new();
+        let step = |ok: bool, h: &mut Vec<u64>, g: &mut [f32]| ok && fetch_logits(g) && { h.push(fnv(g)); true };
+        let mut ok = op(0, 0, 0).is_some();
+        // the agent's way in: boot prefix, the two ids closing the system turn one by one, then the user turn
+        ok = step(ok && op(24, seq.as_ptr() as u64, 1915).is_some() && op(32, 0, 0).is_some(), &mut h, &mut g);
+        for i in 1915..1917 {
+            ok = step(ok && op(24, seq[i..].as_ptr() as u64, 1).is_some() && op(32, 0, 0).is_some(), &mut h, &mut g);
+        }
+        ok = step(ok && op(24, seq[1917..].as_ptr() as u64, (dec - 1917) as u64).is_some() && op(32, 0, 0).is_some(), &mut h, &mut g);
+        for i in dec..dec + 64 {
+            ok = step(ok && op(40, seq[i] as u64, 0).is_some(), &mut h, &mut g);
+        }
+        ok = step(ok && op(24, seq[dec + 64..].as_ptr() as u64, (4096 - dec - 64) as u64).is_some() && op(32, 0, 0).is_some(), &mut h, &mut g);
+        for i in 4096..4100 {
+            ok = step(ok && op(40, seq[i] as u64, 0).is_some(), &mut h, &mut g);
+        }
+        if !ok {
+            return klog!(b'E', "gpu: det check: engine failed in run {} after {} steps", r + 1, h.len());
+        }
+        let all = h.iter().fold(0xcbf29ce484222325u64, |a, &x| (a ^ x).wrapping_mul(0x100000001b3));
+        let diff = runs.first().and_then(|r0| r0.iter().zip(&h).position(|(a, b)| a != b));
+        klog!(b'I', "gpu: det run {}: {} steps, logits fnv first {:#018x} last {:#018x} all {:#018x}, {}", r + 1, h.len(), h[0],
+            h[h.len() - 1], all, match (r, diff) { (0, _) => "reference".into(), (_, None) => "bit-identical to run 1".into(),
+                (_, Some(k)) => alloc::format!("DIFFERS from run 1 at step {}", k + 1) });
+        runs.push(h);
+    }
+    op(0, 0, 0);
+    let same = runs.iter().all(|h| *h == runs[0]);
+    klog!(b'I', "GPU DET CHECK {} (3 runs on {} fixed ids, logits bit-identical: {})", if same { "PASS" } else { "FAIL" },
+        4100, if same { "yes" } else { "no" });
+}
+
+fn long_seq() -> (Vec<u32>, usize) {
+    let mut seq: Vec<u32> = crate::agent::prefix_tokens().to_vec();
+    let mut buf = alloc::vec![0u32; 8192];
+    let n = llm::encode(b"<|im_end|>\n<|im_start|>user\nWhat is 17 times 23? Answer with the number only.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", &mut buf);
+    seq.extend_from_slice(&buf[..n]);
+    let dec = seq.len(); // the answer's first token is picked from the logits after these ids
+    let n = llm::encode(b"<|im_end|>\n<|im_start|>user\nRead this text, then continue it.\n\n", &mut buf);
+    seq.extend_from_slice(&buf[..n]);
+    let n = llm::encode_plain(llm::FILL_TEXT, &mut buf);
+    let mut k = 0;
+    while seq.len() < 4100 {
+        seq.push(buf[k % n]);
+        k += 1;
+    }
+    (seq, dec)
 }
 
 /// A CPU top-2 logit gap below this is a near tie: the GPU's numerics (FP16 activations, IMMA INT8) may pick the other.

@@ -434,6 +434,7 @@ extern "C" fn kmain() -> ! {
         #[cfg(feature = "gpu")]
         {
             gpu::long_check(); // F18: CPU vs GPU logits at growing positions (gpu.longcheck)
+            gpu::det_check(); // F20: GPU logits bit for bit over three runs on fixed ids (gpu.detcheck)
             gpu::agent_check(); // T169: agent turns CPU vs GPU, and the fallback (kernel command line gpu.agentcheck)
             gpu::maybe_poweroff();
         }
