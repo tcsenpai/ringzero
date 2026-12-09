@@ -17,7 +17,21 @@ use core::fmt::Write;
 use wasmi::{Caller, Config, CustomFuelCosts, Engine, Error, ExternType, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedResumableCall, Val};
 
 const W: &str = "wasi_snapshot_preview1";
-const SHELL_MS: u64 = 60_000;
+/// T185: the shell's time budget in seconds, /sys/module/ringzero/parameters/wasm_timeout (cc of a big C file
+/// takes longer than the default on the interpreter)
+static SHELL_S: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(60);
+pub const PARAM: &str = "module/ringzero/parameters/wasm_timeout";
+
+pub fn param_read() -> String {
+    format!("{}", SHELL_S.load(core::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn param_write(data: &[u8]) -> Result<(), &'static str> {
+    match core::str::from_utf8(data).unwrap_or("").trim().parse::<u64>() {
+        Ok(n @ 1..=86400) => Ok(SHELL_S.store(n, core::sync::atomic::Ordering::Relaxed)),
+        _ => Err("invalid argument: wasm_timeout takes seconds, 1 to 86400"),
+    }
+}
 const TOOL_MS: u64 = 10_000;
 /// Fuel (about one wasm instruction each) between two checks of the budget and Ctrl-C.
 const SLICE: u64 = 10_000_000;
@@ -1317,11 +1331,20 @@ fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> 
     }
     let mut cfg = Config::default();
     cfg.consume_fuel(true);
+    // T185: wasmi's default of 1000 frames trapped Lua's deep calls (its C stack limit is 200 levels of several
+    // frames each); a frame costs a few dozen bytes of kernel heap, the value stack keeps its 1 MB cap
+    cfg.set_max_recursion_depth(16384);
     // lazy translation charges fuel too, and running out there is not resumable (a trap, wasmi 2.0.3): only the
     // executed code pays; bytes_copied_per_fuel keeps wasmi's default
     cfg.fuel_cost(CustomFuelCosts { bytes_copied_per_fuel: 64, fuel_per_bytes_translated: 0, fuel_per_bytes_validated: 0 });
     let engine = Engine::new(&cfg);
     crate::mem::heap_watch();
+    // T185: wasmi has no exception handling; a module that uses legacy exceptions (XCC's setjmp/longjmp) is lowered
+    let bytes = match crate::wasm_eh::lower(&bytes) {
+        Ok(Some(b)) => b,
+        Ok(None) => bytes,
+        Err(e) => return Err(format!("{}: {}", path, e)),
+    };
     let module = Module::new(&engine, &bytes[..]).map_err(|e| format!("{}: not a valid wasm module: {}", path, e))?;
     drop(bytes);
     if crate::mem::heap_low().0 {
@@ -1436,10 +1459,11 @@ pub fn shell_cmd(arg: &str) {
         Ok(x) => x,
         Err(e) => return println!("[wasm] {}", e),
     };
-    match go(&words, stdin.as_deref(), SHELL_MS, false) {
+    let shell_ms = SHELL_S.load(core::sync::atomic::Ordering::Relaxed) * 1000;
+    match go(&words, stdin.as_deref(), shell_ms, false) {
         Ok(r) => {
             let mut o = SBuf::<320>::new();
-            r.status(&mut o, SHELL_MS);
+            r.status(&mut o, shell_ms);
             println!("\n[wasm] {}", o.as_str());
         }
         Err(e) => println!("[wasm] {}", e),

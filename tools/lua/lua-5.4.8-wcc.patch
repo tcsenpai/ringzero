@@ -1,0 +1,287 @@
+diff -ru a/lua-5.4.8/src/ldo.c b/lua-5.4.8/src/ldo.c
+--- a/lua-5.4.8/src/ldo.c	2025-05-21 23:09:15.000000000 +0200
++++ b/lua-5.4.8/src/ldo.c	2026-12-09 17:37:08.679630518 +0100
+@@ -549,7 +549,6 @@
+ */
+ int luaD_pretailcall (lua_State *L, CallInfo *ci, StkId func,
+                                     int narg1, int delta) {
+- retry:
+   switch (ttypetag(s2v(func))) {
+     case LUA_VCCL:  /* C closure */
+       return precallC(L, func, LUA_MULTRET, clCvalue(s2v(func))->f);
+@@ -577,8 +576,7 @@
+     default: {  /* not a function */
+       func = tryfuncTM(L, func);  /* try to get '__call' metamethod */
+       /* return luaD_pretailcall(L, ci, func, narg1 + 1, delta); */
+-      narg1++;
+-      goto retry;  /* try again */
++      return luaD_pretailcall(L, ci, func, narg1 + 1, delta);  /* wcc: no backward goto */
+     }
+   }
+ }
+@@ -593,7 +591,6 @@
+ ** original function position.
+ */
+ CallInfo *luaD_precall (lua_State *L, StkId func, int nresults) {
+- retry:
+   switch (ttypetag(s2v(func))) {
+     case LUA_VCCL:  /* C closure */
+       precallC(L, func, nresults, clCvalue(s2v(func))->f);
+@@ -618,7 +615,7 @@
+     default: {  /* not a function */
+       func = tryfuncTM(L, func);  /* try to get '__call' metamethod */
+       /* return luaD_precall(L, func, nresults); */
+-      goto retry;  /* try again with metamethod */
++      return luaD_precall(L, func, nresults);  /* wcc: no backward goto */
+     }
+   }
+ }
+diff -ru a/lua-5.4.8/src/lstrlib.c b/lua-5.4.8/src/lstrlib.c
+--- a/lua-5.4.8/src/lstrlib.c	2025-05-21 23:09:16.000000000 +0200
++++ b/lua-5.4.8/src/lstrlib.c	2026-12-09 17:37:08.681014735 +0100
+@@ -570,9 +570,15 @@
+ static const char *match (MatchState *ms, const char *s, const char *p) {
+   if (l_unlikely(ms->matchdepth-- == 0))
+     luaL_error(ms->L, "pattern too complex");
+-  init: /* using goto to optimize tail recursion */
+-  if (p != ms->p_end) {  /* end of pattern? */
+-    switch (*p) {
++  for (;;) {  /* wcc: no backward goto; 'continue' optimizes tail recursion */
++  int c;
++  if (p == ms->p_end) break;  /* end of pattern? */
++  c = uchar(*p);
++  if ((c == '$' && (p + 1) != ms->p_end) ||
++      (c == L_ESC && *(p + 1) != 'b' && *(p + 1) != 'f' && !isdigit(uchar(*(p + 1)))))
++    c = -1;  /* the default case: pattern class plus optional suffix */
++  {
++    switch (c) {
+       case '(': {  /* start capture */
+         if (*(p + 1) == ')')  /* position capture? */
+           s = start_capture(ms, s, p + 2, CAP_POSITION);
+@@ -585,8 +591,6 @@
+         break;
+       }
+       case '$': {
+-        if ((p + 1) != ms->p_end)  /* is the '$' the last char in pattern? */
+-          goto dflt;  /* no; go to default */
+         s = (s == ms->src_end) ? s : NULL;  /* check end of string */
+         break;
+       }
+@@ -595,7 +599,7 @@
+           case 'b': {  /* balanced string? */
+             s = matchbalance(ms, s, p + 2);
+             if (s != NULL) {
+-              p += 4; goto init;  /* return match(ms, s, p + 4); */
++              p += 4; continue;  /* return match(ms, s, p + 4); */
+             }  /* else fail (s == NULL) */
+             break;
+           }
+@@ -608,7 +612,7 @@
+             previous = (s == ms->src_init) ? '\0' : *(s - 1);
+             if (!matchbracketclass(uchar(previous), p, ep - 1) &&
+                matchbracketclass(uchar(*s), p, ep - 1)) {
+-              p = ep; goto init;  /* return match(ms, s, ep); */
++              p = ep; continue;  /* return match(ms, s, ep); */
+             }
+             s = NULL;  /* match failed */
+             break;
+@@ -618,20 +622,19 @@
+           case '8': case '9': {  /* capture results (%0-%9)? */
+             s = match_capture(ms, s, uchar(*(p + 1)));
+             if (s != NULL) {
+-              p += 2; goto init;  /* return match(ms, s, p + 2) */
++              p += 2; continue;  /* return match(ms, s, p + 2) */
+             }
+             break;
+           }
+-          default: goto dflt;
+         }
+         break;
+       }
+-      default: dflt: {  /* pattern class plus optional suffix */
++      default: {  /* pattern class plus optional suffix */
+         const char *ep = classend(ms, p);  /* points to optional suffix */
+         /* does not match at least once? */
+         if (!singlematch(ms, s, p, ep)) {
+           if (*ep == '*' || *ep == '?' || *ep == '-') {  /* accept empty? */
+-            p = ep + 1; goto init;  /* return match(ms, s, ep + 1); */
++            p = ep + 1; continue;  /* return match(ms, s, ep + 1); */
+           }
+           else  /* '+' or no suffix */
+             s = NULL;  /* fail */
+@@ -643,7 +646,7 @@
+               if ((res = match(ms, s + 1, ep + 1)) != NULL)
+                 s = res;
+               else {
+-                p = ep + 1; goto init;  /* else return match(ms, s, ep + 1); */
++                p = ep + 1; continue;  /* else return match(ms, s, ep + 1); */
+               }
+               break;
+             }
+@@ -657,13 +660,15 @@
+               s = min_expand(ms, s, p, ep);
+               break;
+             default:  /* no suffix */
+-              s++; p = ep; goto init;  /* return match(ms, s + 1, ep); */
++              s++; p = ep; continue;  /* return match(ms, s + 1, ep); */
+           }
+         }
+         break;
+       }
+     }
+   }
++  break;
++  }
+   ms->matchdepth++;
+   return s;
+ }
+@@ -1298,16 +1303,12 @@
+           nb = l_sprintf(buff, maxitem, form, (int)luaL_checkinteger(L, arg));
+           break;
+         }
+-        case 'd': case 'i':
+-          flags = L_FMTFLAGSI;
+-          goto intcase;
+-        case 'u':
+-          flags = L_FMTFLAGSU;
+-          goto intcase;
+-        case 'o': case 'x': case 'X':
+-          flags = L_FMTFLAGSX;
+-         intcase: {
++        case 'd': case 'i': case 'u':
++        case 'o': case 'x': case 'X': {  /* wcc: no goto into a case */
++          char conv = *(strfrmt - 1);
+           lua_Integer n = luaL_checkinteger(L, arg);
++          flags = (conv == 'd' || conv == 'i') ? L_FMTFLAGSI
++                : (conv == 'u') ? L_FMTFLAGSU : L_FMTFLAGSX;
+           checkformat(L, form, flags, 1);
+           addlenmod(form, LUA_INTEGER_FRMLEN);
+           nb = l_sprintf(buff, maxitem, form, (LUAI_UACINT)n);
+diff -ru a/lua-5.4.8/src/luaconf.h b/lua-5.4.8/src/luaconf.h
+--- a/lua-5.4.8/src/luaconf.h	2025-05-21 23:09:16.000000000 +0200
++++ b/lua-5.4.8/src/luaconf.h	2026-12-09 17:37:08.681064288 +0100
+@@ -624,7 +624,7 @@
+ ** Otherwise, you can leave 'lua_number2strx' undefined and Lua will
+ ** provide its own implementation.
+ */
+-#if !defined(LUA_USE_C89)
++#if !defined(LUA_USE_C89) && !defined(__XCC)  /* wcc: its printf has no '%a' */
+ #define lua_number2strx(L,b,sz,f,n)  \
+ 	((void)L, l_sprintf(b,sz,f,(LUAI_UACNUMBER)(n)))
+ #endif
+diff -ru a/lua-5.4.8/src/lvm.c b/lua-5.4.8/src/lvm.c
+--- a/lua-5.4.8/src/lvm.c	2025-05-21 23:09:16.000000000 +0200
++++ b/lua-5.4.8/src/lvm.c	2026-12-09 17:37:08.680950163 +0100
+@@ -1160,9 +1160,10 @@
+ #if LUA_USE_JUMPTABLE
+ #include "ljumptab.h"
+ #endif
+- startfunc:
+-  trap = L->hookmask;
+- returning:  /* trap already set */
++  int rz_go = 0;  /* wcc: no backward goto. 0: startfunc, 1: returning, 2: ret */
++ for (;;) {
++  if (rz_go == 0)
++    trap = L->hookmask;
+   cl = ci_func(ci);
+   k = cl->p->k;
+   pc = ci->u.l.savedpc;
+@@ -1686,7 +1687,7 @@
+           updatetrap(ci);  /* C call; nothing else to be done */
+         else {  /* Lua call: run function in this same C frame */
+           ci = newci;
+-          goto startfunc;
++          { rz_go = 0; goto rz_out; }
+         }
+         vmbreak;
+       }
+@@ -1708,12 +1709,12 @@
+           lua_assert(base == ci->func.p + 1);
+         }
+         if ((n = luaD_pretailcall(L, ci, ra, b, delta)) < 0)  /* Lua function? */
+-          goto startfunc;  /* execute the callee */
++          { rz_go = 0; goto rz_out; }  /* execute the callee */
+         else {  /* C function? */
+           ci->func.p -= delta;  /* restore 'func' (if vararg) */
+           luaD_poscall(L, ci, n);  /* finish caller */
+           updatetrap(ci);  /* 'luaD_poscall' can change hooks */
+-          goto ret;  /* caller returns after the tail call */
++          { rz_go = 2; goto rz_out; }  /* caller returns after the tail call */
+         }
+       }
+       vmcase(OP_RETURN) {
+@@ -1736,7 +1737,7 @@
+         L->top.p = ra + n;  /* set call for 'luaD_poscall' */
+         luaD_poscall(L, ci, n);
+         updatetrap(ci);  /* 'luaD_poscall' can change hooks */
+-        goto ret;
++        { rz_go = 2; goto rz_out; }
+       }
+       vmcase(OP_RETURN0) {
+         if (l_unlikely(L->hookmask)) {
+@@ -1753,7 +1754,7 @@
+           for (nres = ci->nresults; l_unlikely(nres > 0); nres--)
+             setnilvalue(s2v(L->top.p++));  /* all results are nil */
+         }
+-        goto ret;
++        { rz_go = 2; goto rz_out; }
+       }
+       vmcase(OP_RETURN1) {
+         if (l_unlikely(L->hookmask)) {
+@@ -1776,13 +1777,8 @@
+               setnilvalue(s2v(L->top.p++));  /* complete missing results */
+           }
+         }
+-       ret:  /* return from a Lua function */
+-        if (ci->callstatus & CIST_FRESH)
+-          return;  /* end this frame */
+-        else {
+-          ci = ci->previous;
+-          goto returning;  /* continue running caller in this frame */
+-        }
++        rz_go = 2;
++        goto rz_out;
+       }
+       vmcase(OP_FORLOOP) {
+         StkId ra = RA(i);
+@@ -1817,10 +1813,10 @@
+         pc += GETARG_Bx(i);
+         i = *(pc++);  /* go to next instruction */
+         lua_assert(GET_OPCODE(i) == OP_TFORCALL && ra == RA(i));
+-        goto l_tforcall;
++        /* FALLTHROUGH to OP_TFORCALL (wcc: no goto into a case) */
+       }
+       vmcase(OP_TFORCALL) {
+-       l_tforcall: {
++       {
+         StkId ra = RA(i);
+         /* 'ra' has the iterator function, 'ra + 1' has the state,
+            'ra + 2' has the control variable, and 'ra + 3' has the
+@@ -1834,10 +1830,10 @@
+         updatestack(ci);  /* stack may have changed */
+         i = *(pc++);  /* go to next instruction */
+         lua_assert(GET_OPCODE(i) == OP_TFORLOOP && ra == RA(i));
+-        goto l_tforloop;
++        /* FALLTHROUGH to OP_TFORLOOP */
+       }}
+       vmcase(OP_TFORLOOP) {
+-       l_tforloop: {
++       {
+         StkId ra = RA(i);
+         if (!ttisnil(s2v(ra + 4))) {  /* continue loop? */
+           setobjs2s(L, ra + 2, ra + 4);  /* save control variable */
+@@ -1897,6 +1893,14 @@
+       }
+     }
+   }
++ rz_out:
++  if (rz_go == 2) {  /* ret: return from a Lua function */
++    if (ci->callstatus & CIST_FRESH)
++      return;  /* end this frame */
++    ci = ci->previous;
++    rz_go = 1;  /* returning: continue running caller in this frame */
++  }
++ }
+ }
+ 
+ /* }================================================================== */

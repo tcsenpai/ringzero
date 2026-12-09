@@ -1,0 +1,6 @@
+2 * 21
+print(x.y)
+local t = {} for i = 1, 3 do t[i] = i end print(#t)
+error("raised")
+print(pcall(error, "caught"))
+io.write("still running\n")

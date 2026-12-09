@@ -782,6 +782,7 @@ dependencies = [
  "uart_16550",
  "virtio-drivers",
  "wasmi",
+ "wasmparser",
  "webpki-roots",
 ]
 

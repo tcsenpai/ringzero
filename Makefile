@@ -69,7 +69,7 @@ ISO    := $(BUILD)/ringzero.iso
 QEMU   := qemu-system-x86_64 -enable-kvm -cpu host -M q35 -m $(GUEST_MEM) -smp 8 \
           -cdrom $(ISO) -boot d -serial stdio -display $(QEMU_DISPLAY) -no-reboot $(call DRIVE,$(DISK)) $(NET)
 
-.PHONY: kernel upy iso model disk wasm-apps xcc beta run-bios run-uefi run-remote run-local clean
+.PHONY: kernel upy iso model disk wasm-apps xcc lua-src beta run-bios run-uefi run-remote run-local clean
 .DELETE_ON_ERROR:
 
 # Qwen3.5-2B -> $(MODEL) and Qwen3-Embedding-0.6B -> $(EMBED) from Hugging Face, each skipped when the .asmbin
@@ -202,6 +202,15 @@ xcc: $(DISK)
 	J=$(J) tools/xcc.sh $(XCC_DIR)
 	for d in bin tmp usr usr/lib usr/share usr/share/licenses; do mmd -i $(DISK) ::/$$d 2>/dev/null || true; done
 	mcopy -o -s -i $(DISK) $(XCC_DIR)/root/bin $(XCC_DIR)/root/usr ::/
+
+# T185: Lua 5.4 sources patched for wcc in /usr/src/lua, built on ringzero by the commands in LUA_DIR/cmds.txt
+# (tools/lua.sh). Needs make xcc on the same disk. docs/research/XCC.md, section Lua
+LUA_DIR ?= $(BUILD)/lua
+lua-src: $(DISK)
+	@if pgrep -f "file=$(DISK),[i]f=none" >/dev/null; then echo "refusing: a guest has $(DISK) open"; exit 1; fi
+	tools/lua.sh $(LUA_DIR)
+	for d in usr usr/src; do mmd -i $(DISK) ::/$$d 2>/dev/null || true; done
+	mcopy -o -s -i $(DISK) $(LUA_DIR)/root/usr/src/lua ::/usr/src/
 
 # T34 beta (docs/BETA.md): both ISOs (4B q4, the recommended edition, and the default 2B q8) and one fresh data disk
 # with the M8 apps and /demo in build/beta, plus SHA256SUMS. SOURCE_DATE_EPOCH (default: the last commit's time)

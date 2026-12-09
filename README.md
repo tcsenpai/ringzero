@@ -64,7 +64,7 @@ ringzero[main]> count the lines of /demo/stats.py with wc
 - **Real software.** python3 (CPython 3.15), sqlite3, jq, Lua, QuickJS, ripgrep, the coreutils and a text
   editor run from `/bin` in a WASI sandbox, from the shell and for the agent. MicroPython is built in for quick
   one-liners (`!py 17*23`). `make xcc` adds a C compiler: `!run cc -o /hello.wasm /hello.c` builds a program
-  that `!run /hello.wasm` runs.
+  that `!run /hello.wasm` runs, and `make lua-src` adds Lua's sources: Lua 5.4 builds on ringzero itself.
 - **A Unix-like file tree.** `/proc` (cpuinfo, meminfo, uptime, devices, kmsg), `/sys` (disk, PCI devices, cores and
   their topology, the engine's thread counts, `power/state`), `/dev` (null, zero, urandom, the disk), `/etc` (hostname, os-release) and `/tmp` work the same
   from the shell, for the agent and for programs; `echo disk > /sys/power/state` hibernates. ringzero's own data

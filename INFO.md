@@ -84,6 +84,7 @@ FAT entries.
 | `/sys/module/ringzero/parameters/{prefill,decode}_threads` | threads of each batched prefill pass and of each one-token forward (decode, the embedder); `0` = the `cores` setting (the default; decode defaults to 3/4 of the CPUs when CPUID reports a hypervisor, `6` on 8 vCPUs). Workers outside the count sleep in hlt. GPU=1 builds add `gpu_threads` (default `1`: the workers sleep while the GPU engine runs a turn) (T170) | shell `!write` and the agent's write_file; `0` to the CPUs online, else `invalid argument` |
 | `/sys/module/ringzero/parameters/{events,event_disk_pct,event_timer}` | `N` (kernel events off; `Y` on), `90` (disk usage threshold in percent, 1 to 100), `0` (one-shot timer off; `SECONDS [NOTE]` arms it) (T21) | shell `!write` and the agent's write_file; other values `invalid argument` |
 | `/sys/module/ringzero/parameters/gui` | `N` (the default: plain framebuffer console); `Y` turns the GraphicServer desktop on: system, events, network and files panels around the console, whose tabs agent, shell and log follow the work (F1, F2, F3 show one). The kernel command line word `gui` turns it on at boot (T76a). T76c: the PS/2 mouse comes on with it (a cursor; a click on a tab shows it, a click on a file entry selects it, a second click within half a second or Enter opens it: a directory moves the strip, a text file opens in a viewer tab, Up/Down/Space scroll, Ctrl-Q closes); keys go to the focused tab or panel only (the file strip after a click on it: Up/Down/Enter, Esc gives the focus back); app tabs follow the console tabs, F4 to F9 | shell `!write` and the agent's write_file; other values `invalid argument` |
+| `/sys/module/ringzero/parameters/wasm_timeout` | `60`: the time budget of a WASI program run from the shell, in seconds (1 to 86400; T185) | shell `!write` and the agent's write_file; other values `invalid argument` |
 | `/proc/gs/status` | (T76c: `/proc/gs` is a directory) the GraphicServer: on or off, framebuffer, layout, shown tab, frames (full redraws), damaged pixels, last and max frame time, the server's CPU time and share since it went on (T76a); per side panel its owner (kernel or client) and the native update time, the client stream's commands, refused writes and the last refused line, the file strip's directory (T76b); focus, the strip's selection, the mouse (packets, out of sync), the cursor (position, moves drawn, the cost of a move: last and max us), clicks and the last one's target, tab switches and the last one, app tabs open (T76c) | nobody |
 | `/proc/gs/apps` | the app tabs (T76c): ID, KEY (F4 to F9), NAME, SIZE in cells, WHAT (`wasi PROGRAM` or `viewer PATH`) | nobody |
 | `/proc/agentd/events` | the kernel event switch, threshold, timer, declared events with their allowed tools and minimum gap, counts, and the last 64 event, filter, policy and reaction lines (T21) | nobody |
@@ -307,7 +308,7 @@ their own): `..` above `/` is refused, `/var/lib/ringzero` (ringzero's data) is
 read-only (EACCES), the virtual /proc, /sys and /etc files EROFS, and /dev holds the devices (file tree above).
 stdout and stderr go to the console; each run is a fresh instance and ends with a status line (exit code, time,
 fuel, memory). The memory cap is 256 MiB per instance (`RINGZERO_WASM_MIB=512 make iso` for another), the time
-budget 60 s at the shell and 10 s for the agent, and Ctrl-C stops a program (checked every 10 M fuel, about
+budget 60 s at the shell (`wasm_timeout` in /sys/module/ringzero/parameters) and 10 s for the agent, and Ctrl-C stops a program (checked every 10 M fuel, about
 10 ms). WASI calls not implemented (sockets, links) return ENOSYS, logged once per run. A file unlinked while
 open (`tmpfile()`) keeps its data for the open fds and is deleted at the last close or the end of the run. The agent has a
 `run_wasm(path, args)` tool with the captured output (6 KiB cap) and the status line. `make wasm-apps` builds
@@ -330,8 +331,13 @@ C compiler (T184): `make xcc` builds [XCC](https://github.com/tyfkda/xcc)'s wcc 
 (`tools/xcc.sh`) as a WASI program and puts it on the disk as `/bin/cc.wasm`, with its headers in `/usr/include`,
 its libc in `/usr/lib` and its license in `/usr/share/licenses/xcc`. `!run cc -o /t/hello.wasm /t/hello.c`, then
 `!run /t/hello.wasm`; one file per run (no make), objects with `-c`. hello.c takes about 0.6 s. XCC's own wasm test
-suite passes 201 of 203 on ringzero (201 under wasmtime on the host); setjmp/longjmp do not work (wcc emits
-WebAssembly exception instructions, which wasmi cannot run). cc.wasm also builds itself on ringzero (133 s).
+suite passes 202 of 203 on ringzero (201 under wasmtime on the host). setjmp/longjmp work (T185): wcc emits the
+legacy WebAssembly exception instructions, which wasmi does not have, so the kernel lowers such a module to plain
+wasm when it loads it (`kernel/src/wasm_eh.rs`; a module without a tag section loads unchanged). cc.wasm also builds
+itself on ringzero (133 s). Lua (T185): `make lua-src` puts Lua 5.4.8, patched for wcc, in `/usr/src/lua`;
+the commands in `build/lua/cmds.txt` (one `!run cc -c` per file, then the link) build `/usr/src/lua/lua.wasm` on
+ringzero in 14 minutes, with pcall/error, the REPL and files working; 24 of the 28 official test files pass. A big C file takes longer than the shell's 60 s budget
+on the interpreter: raise it with `!write /sys/module/ringzero/parameters/wasm_timeout 600`.
 Results: [docs/research/XCC.md](docs/research/XCC.md).
 
 Network (E8, client only): a virtio-net NIC (QEMU `-netdev user,id=net0 -device virtio-net-pci,netdev=net0`, on in
@@ -476,6 +482,7 @@ make iso                 # kernel + Limine + both models -> build/ringzero.iso
 make disk                # build/disk.img, 512 MiB FAT32 (mkfs.vfat, mtools fallback); never overwrites it
 make wasm-apps           # WASI programs -> build/wasm -> /bin on the disk (guest stopped; keeps every other file)
 make xcc                 # the C compiler (XCC's wcc) -> build/xcc -> /bin/cc.wasm, /usr/include, /usr/lib on the disk
+make lua-src             # Lua 5.4.8 sources patched for wcc -> build/lua -> /usr/src/lua on the disk, build/lua/cmds.txt
 make run-remote          # then: nc HOST 4555 (serial shell, prompt ringzero[main]>), VNC HOST:5901 (password ringzero)
 make run-local           # or: the same VM in a QEMU window on the box's desktop (own disk build/disk-local.img)
 ```
@@ -747,6 +754,7 @@ Versions are 0.1.N (`kernel/Cargo.toml`: the banner, `/proc/version` and `/etc/o
 | `kernel/src/wasm.rs` | WASI runtime (M5b): `!wasm`/`!run`, `run_wasm`, wasmi engine per run, fuel slices (budget, Ctrl-C), WASI preview1 host functions over fs.rs; the wasm memory slot is in `mem.rs` |
 | `tools/wasm_apps.sh`, `tools/wasm/rztest/`, `tools/wasm/gspanel/`, `tools/wasm/gsclock/` | `make wasm-apps`: builds rztest (our WASI checks, also `bench`, `loop`, `mem`, `escape`), gspanel (T76b: the GUI's events and files panels through /dev/gs), gsclock (T76c: an app tab through /dev/gs/new), uutils coreutils and ripgrep for wasm32-wasip1, fetches QuickJS-ng's `qjs-wasi.wasm` |
 | `tools/xcc.sh`, `tools/xcc_tests.py` | T184: `make xcc` (XCC at a pinned commit, cc.wasm, headers, libc, license as disk content); XCC's wasm test suite recorded under wasmtime, replayed on ringzero and compared, and the self-host commands |
+| `tools/lua.sh`, `tools/lua/` | T185: `make lua-src` (Lua 5.4.8 and its tests at a pinned sha256, `lua-5.4.8-wcc.patch` for wcc's goto limits and `%a`, `rz/` the libc additions, `check.lua`, `repl.txt`), and the ringzero build commands |
 | `tools/wasm/c/`, `tools/demo/`, `tools/m8test.py` | M8: setjmp/longjmp over Binaryen's Asyncify (`setjmp.h`, `rzsjlj.c`) and libc stubs (`nosys.c`) for the C programs; the `/demo` inputs of docs/DEMOS.md; a boot test that types steps when a regex matches (REPLs, the editor) |
 | `kernel/src/upy.rs`, `kernel/upy/` | MicroPython (M5): Rust side (`!py`, `run_code`, budget, stdout capture); C glue, mini libc headers, `mpconfigport.h`; `make upy` fetches MicroPython and generates the embed package into `build/upy/`, `build.rs` compiles it |
 | `kernel/` | Rust kernel crate (`x86_64-unknown-none`, higher-half linker script, `build.rs` assembles the engine) |
@@ -814,6 +822,7 @@ so GPL-2.0-only Linux driver code stays borrowable.
 | CPython wasm32-wasip1 build (brettcannon/cpython-wasi-build release, python.wasm + `lib/python3.15`) | 3.15.2 (wasi-sdk 33) | PSF-2.0 (bundled expat MIT, libmpdec BSD-2-Clause, HACL* MIT) | `/bin/python3.wasm`, `/lib/python3.15` |
 | wasi-sdk (clang + wasi-libc, build tool; wasi-libc is linked into sqlite3 and lua) | 34 | Apache-2.0 WITH LLVM-exception; wasi-libc MIT + Apache-2.0 (musl parts MIT) | C programs for WASI |
 | XCC (`make xcc`: fetched at a pinned commit by `tools/xcc.sh`, built on the host, not vendored, on the disk only with its license in `/usr/share/licenses/xcc`) | commit 761375d (wcc 0.1.13) | MIT | `/bin/cc.wasm`, `/usr/include`, `/usr/lib/wlibc.a`, `/usr/lib/wcrt0.a` |
+| Lua sources (`make lua-src`: fetched at a pinned version by `tools/lua.sh`, patched, not vendored, on the disk only) | 5.4.8 | MIT | `/usr/src/lua`, built on ringzero into `/usr/src/lua/lua.wasm` |
 | Binaryen `wasm-opt` (build tool only) | version_133 | Apache-2.0 | Asyncify pass for lua's setjmp/longjmp |
 | `huggingface_hub` (`hf` CLI via uvx, not vendored), `numpy` (exporter, via uv) | latest | Apache-2.0, BSD-3-Clause | `make model` |
 | Qwen3.5-2B weights (Qwen, downloaded by `make model`, not vendored) | Qwen/Qwen3.5-2B | Apache-2.0 | system agent (default) |

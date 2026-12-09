@@ -87,6 +87,7 @@ flowchart TB
         WRT["wasm.rs: !wasm / !run, run_wasm tool,<br/>fresh wasmi Engine + Store per run, fuel slices of 10 M,<br/>budget + Ctrl-C + low heap between slices, memory cap (StoreLimits),<br/>stdout/stderr -> console or 6 KiB / 1500-token capture (M8)"]
         WASI["wasm.rs: WASI preview1 host functions<br/>args, environ, clocks, random (RDRAND), poll_oneoff,<br/>fd_* + path_* over fs.rs, preopen / = fd 3,<br/>'..' above / refused, /var/lib/ringzero EACCES, virtual files EROFS,<br/>T55: /dev devices (Fd::Dev), /sys/power/state, others ENOSYS;<br/>M8: open files keep their fatfs handle,<br/>console tty: fd 0 typed lines, /dev/tty raw, isatty"]
         WMI["wasmi 2.0.3 (interpreter, no_std + alloc)<br/>validate, lazy translation, register bytecode"]
+        WEH["wasm_eh.rs (T185): legacy exceptions<br/>(try/catch/throw/rethrow, setjmp from cc)<br/>lowered to plain wasm at load"]
     end
 
     subgraph D["Devices (QEMU q35)"]
@@ -217,6 +218,8 @@ flowchart TB
     WRT -- "sys_mmap_anon, set_wasm_slot" --> MEM
     SH -- "!wasm PATH|NAME ARGS [< FILE], !run" --> WRT
     AG -- "run_wasm tool (10 s budget, 6 KiB output)" --> WRT
+    WRT -- "module with a tag section" --> WEH
+    WEH -- "plain wasm bytes" --> WMI
     WRT -- "read .wasm, Module::new, instantiate,<br/>call_resumable / resume on OutOfFuel" --> WMI
     WMI -- "imports" --> WASI
     WASI -- "entry, list, open + read_at / write_file_at / set_len,<br/>touch, truncate, mkdir, rm, rename" --> FS

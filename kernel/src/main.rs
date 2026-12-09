@@ -25,6 +25,7 @@ mod sysfs; // T55 /sys
 mod devfs; // T55 /dev
 mod layout; // T55 /var/lib/ringzero, /etc, /tmp
 mod idt;
+mod wasm_eh; // T185 legacy wasm exceptions lowered for wasmi
 mod fault; // T112 fault dump and halt
 mod kbd;
 mod mouse; // T76c PS/2 mouse, /dev/input/mice

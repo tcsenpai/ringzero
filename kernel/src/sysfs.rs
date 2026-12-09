@@ -72,6 +72,7 @@ fn nodes() -> Vec<String> {
     v.extend(phases().iter().map(|p| format!("{}{}_threads", PARAMS, p)));
     v.extend(crate::event::PARAMS.map(String::from)); // T21
     v.push(String::from(crate::gs::PARAM)); // T76a
+    v.push(String::from(crate::wasm::PARAM)); // T185
     #[cfg(feature = "gpu")] // T166: the GPU engine switch, as a module parameter
     v.extend(["module/nvidia/", "module/nvidia/parameters/", GPU_ENABLE].map(String::from));
     if crate::net::present() {
@@ -131,6 +132,7 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
         "devices/cpu_atom/cpus" if hybrid() => cpulist(|i| smp::topo(i).core_type == 0x20),
         _ if crate::event::is_param(r) => crate::event::param_read(r),
         crate::gs::PARAM => crate::gs::param_read(),
+        crate::wasm::PARAM => crate::wasm::param_read(),
         _ if phase_param(r).is_some() => format!("{}", smp::phase_threads(phase_param(r)?)),
         POWER => String::from("disk"),
         #[cfg(feature = "gpu")]
