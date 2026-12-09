@@ -404,7 +404,9 @@ pub fn ctx_forward(hist: &[u32], t: &[u32], dst: Option<&mut [f32]>) -> bool {
     let mut gp = unsafe { GPOS };
     let injected = unsafe { FAIL_IN > 0 && { FAIL_IN -= 1; FAIL_IN == 0 } };
     let ok = !injected && (|| {
-        if gp > pos || g[..gp] != hist[..gp] {
+        // F18: the engine position too: /gen, the bench and the boot check move it without going through here
+        let epos = unsafe { (syms::BM_POSITION as *const u64).read_unaligned() } as usize; // the symbol is not 8-aligned
+        if gp > pos || epos != gp || g[..gp] != hist[..gp] {
             op(0, 0, 0)?;
             gp = 0;
         }
@@ -682,6 +684,138 @@ pub fn agent_check() {
     crate::agent::reset();
     klog!(b'I', "GPU AGENT CHECK {} ({} of {} conversations identical CPU vs GPU, {} of {} context tokens identical before the first difference; fallback {})",
         if pass { "PASS" } else { "FAIL" }, same_conv, CONV.len(), same_tok, all_tok, if pass { "ok" } else { "FAILED" });
+}
+
+/// F18 measurement (kernel command line `gpu.longcheck`, after agent::init): CPU vs GPU logits on identical ids at
+/// growing positions. The ids: the boot prefix, the agent's "17 times 23" user turn (its answer token is chosen
+/// after 1945 ids), then a long user text. Both engines run the ids incrementally and give the logits of the last
+/// id at each checkpoint. At 1945 also: the GPU in one prefill call, and the GPU decode step (prefill 1944, then
+/// decode_step on id 1944), against the incremental GPU and the CPU.
+pub fn long_check() {
+    if !ready() || !cmdline_has("gpu.longcheck") {
+        return;
+    }
+    let mut seq: Vec<u32> = crate::agent::prefix_tokens().to_vec();
+    let mut buf = alloc::vec![0u32; 8192];
+    let n = llm::encode(b"<|im_end|>\n<|im_start|>user\nWhat is 17 times 23? Answer with the number only.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", &mut buf);
+    seq.extend_from_slice(&buf[..n]);
+    let dec = seq.len(); // the answer's first token is picked from the logits after these ids
+    let n = llm::encode(b"<|im_end|>\n<|im_start|>user\nRead this text, then continue it.\n\n", &mut buf);
+    seq.extend_from_slice(&buf[..n]);
+    let n = llm::encode_plain(llm::FILL_TEXT, &mut buf);
+    let mut k = 0;
+    while seq.len() < 4100 {
+        seq.push(buf[k % n]);
+        k += 1;
+    }
+    let sn = llm::logits().len();
+    let v = vocab();
+    let m = sn.min(v);
+    let mut g = alloc::vec![0f32; sn];
+    let mut cps: Vec<usize> = [1, 16, 64, 256, 511, 512, 513, 1024, 1536, 1915, dec, 2500, 3000, 4096].into_iter().filter(|&p| p <= seq.len()).collect();
+    cps.sort_unstable();
+    cps.dedup();
+    klog!(b'I', "gpu: long check: {} ids, answer decision after {} ids, checkpoints {:?}", seq.len(), dec, &cps[..]);
+    let top = |l: &[f32], k: usize| {
+        let mut t: Vec<(usize, f32)> = Vec::new();
+        for (i, &x) in l.iter().enumerate() {
+            if t.len() < k || x > t[k - 1].1 {
+                let j = t.iter().position(|&(_, y)| x > y).unwrap_or(t.len());
+                t.insert(j, (i, x));
+                t.truncate(k);
+            }
+        }
+        t
+    };
+    let f3 = |x: f64| { let a = if x < 0.0 { -x } else { x }; (if x < 0.0 { "-" } else { "" }, a as u64, ((a - a as u64 as f64) * 1e6) as u64) };
+    let cmp = |what: &str, p: usize, c: &[f32], gl: &[f32]| {
+        let cos = cosine(&c[..m], &gl[..m]);
+        let mad = c[..m].iter().zip(&gl[..m]).map(|(&a, &b)| if a > b { a - b } else { b - a }).fold(0f32, |a, b| if b > a { b } else { a });
+        let (tc, tg) = (top(&c[..m], 5), top(&gl[..m], 5));
+        let ov = tc.iter().filter(|x| tg.iter().any(|y| y.0 == x.0)).count();
+        let (s, a, b) = f3(cos);
+        let (_, ma, mb) = f3(mad as f64);
+        klog!(b'I', "gpu: long {} pos {}: cos {}{}.{:06} max|d| {}.{:06} top1 {} (cpu {} gpu {}) top5 overlap {}/5, CPU top-2 gap {}",
+            what, p, s, a, b, ma, mb, if tc[0].0 == tg[0].0 { "same" } else { "DIFF" }, tc[0].0, tg[0].0, ov,
+            ((tc[0].1 - tc[1].1) * 1000.0) as i64);
+        (tc, tg)
+    };
+    // CPU incremental, logits kept at each checkpoint
+    let mut cpu: Vec<Vec<f32>> = Vec::new();
+    smp::park_phase(true);
+    let mut a = 0;
+    for &p in &cps {
+        llm::forward(&seq[a..p], a as u64, true);
+        cpu.push(llm::logits().to_vec());
+        a = p;
+    }
+    smp::park_phase(false);
+    crate::snap::invalidate(); // the live state is this sequence now
+    // GPU incremental
+    let mut a = 0;
+    let mut ok = op(0, 0, 0).is_some();
+    for (i, &p) in cps.iter().enumerate() {
+        ok = ok && op(24, seq[a..].as_ptr() as u64, (p - a) as u64).is_some() && op(32, 0, 0).is_some() && fetch_logits(&mut g);
+        if !ok {
+            return klog!(b'E', "gpu: long check: engine failed at pos {}", p);
+        }
+        let (tc, tg) = cmp("incr", p, &cpu[i], &g);
+        if p == dec {
+            klog!(b'I', "gpu: long top5 cpu {:?}", tc.iter().map(|&(i, x)| (i, (x * 1000.0) as i64)).collect::<Vec<_>>());
+            klog!(b'I', "gpu: long top5 gpu {:?}", tg.iter().map(|&(i, x)| (i, (x * 1000.0) as i64)).collect::<Vec<_>>());
+        }
+        a = p;
+    }
+    let ci = cps.iter().position(|&p| p == dec).unwrap();
+    // GPU at dec in one prefill call, and through the decode step
+    let one = op(0, 0, 0).is_some() && op(24, seq.as_ptr() as u64, dec as u64).is_some() && op(32, 0, 0).is_some() && fetch_logits(&mut g);
+    if one {
+        cmp("oneshot", dec, &cpu[ci], &g);
+    }
+    let step = op(0, 0, 0).is_some() && op(24, seq.as_ptr() as u64, dec as u64 - 1).is_some() && op(40, seq[dec - 1] as u64, 0).is_some()
+        && fetch_logits(&mut g);
+    if step {
+        cmp("decode", dec, &cpu[ci], &g);
+    }
+    // the agent's path to the decision (A2 agent check): prefix in one call, the two ids closing the system turn as
+    // single-id forwards without logits, then the user turn; and variants of it at lower positions
+    // plan: (end position, how): 0 one prefill call, 1 one forward per id (prefill of 1), 2 one decode_step per id
+    let plans: [(&str, usize, &[(usize, u8)]); 8] = [
+        ("agent", dec, &[(1915, 0), (1917, 1), (dec, 0)]),
+        ("agent-again", dec, &[(1915, 0), (1917, 1), (dec, 0)]),
+        ("no-singles", dec, &[(1917, 0), (dec, 0)]),
+        ("singles-as-decode", dec, &[(1915, 0), (1917, 2), (dec, 0)]),
+        ("singles-at-30", 64, &[(30, 0), (32, 1), (64, 0)]),
+        ("singles-at-1100", 1536, &[(1100, 0), (1102, 1), (1536, 0)]),
+        ("one-single-at-1915", dec, &[(1915, 0), (1916, 1), (dec, 0)]),
+        ("singles-at-1915-then-1-by-1", dec, &[(1915, 0), (dec, 1)]),
+    ];
+    for (name, at, plan) in plans {
+        let ci = cps.iter().position(|&p| p == at).unwrap();
+        let mut a = 0;
+        let mut ok = op(0, 0, 0).is_some();
+        for &(e, how) in plan {
+            match how {
+                0 => ok = ok && op(24, seq[a..].as_ptr() as u64, (e - a) as u64).is_some(),
+                _ => {
+                    for i in a..e {
+                        ok = ok && op(if how == 1 { 24 } else { 40 }, if how == 1 { seq[i..].as_ptr() as u64 } else { seq[i] as u64 }, 1).is_some();
+                    }
+                }
+            }
+            a = e;
+        }
+        if ok && op(32, 0, 0).is_some() && fetch_logits(&mut g) {
+            let (_, tg) = cmp(name, at, &cpu[ci], &g);
+            if at == dec {
+                klog!(b'I', "gpu: long top5 {} {:?}", name, tg.iter().map(|&(i, x)| (i, (x * 1000.0) as i64)).collect::<Vec<_>>());
+            }
+        } else {
+            klog!(b'E', "gpu: long plan {} failed", name);
+        }
+    }
+    op(0, 0, 0);
+    klog!(b'I', "gpu: long check done");
 }
 
 /// A CPU top-2 logit gap below this is a near tie: the GPU's numerics (FP16 activations, IMMA INT8) may pick the other.

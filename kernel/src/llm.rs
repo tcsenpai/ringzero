@@ -451,7 +451,7 @@ pub fn gen_debug(max_tok: u64, text: &str) {
     unsafe { TEMP_BITS = temp };
 }
 
-const FILL_TEXT: &[u8] = b"The history of operating systems starts with machines that ran one program at a time, loaded by hand from \
+pub(crate) const FILL_TEXT: &[u8] = b"The history of operating systems starts with machines that ran one program at a time, loaded by hand from \
 punched cards. Batch monitors came next, then time sharing, which let many users share one computer through terminals. \
 Virtual memory, file systems and processes became the common vocabulary, and small kernels grew into large ones. \
 Personal computers brought simple systems back, until networking and multitasking made them as complex as the old ones. ";
