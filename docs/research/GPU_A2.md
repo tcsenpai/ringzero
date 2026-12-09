@@ -136,6 +136,53 @@ path (two single-id forwards, then the turn), one id at a time, or a decode step
 attention paths) shows no position-dependent fault; the residual gap is FP16 arithmetic. Upstream ships no test
 above 1000 positions in the vendored tree. Verdict: precision only, nothing to report upstream.
 
+## F20: the GPU engine is deterministic; the boot-to-boot change came from the input
+
+The systemist "How many CPUs" conversation was identical CPU vs GPU on one run and split at token 877 on the next.
+Measurement (`gpu.detcheck`, `gpu::det_check`): the GPU engine on 4100 fixed ids (the long check's sequence), three
+runs from a reset, FNV-1a of the whole logits buffer after each of 73 engine steps (the boot prefix in one prefill,
+two single-id prefills, the user turn, 64 decode steps, a prefill to 4096, 4 decode steps above it). Run 3 starts
+after a 3000-id run on other ids, so VRAM left by earlier sequences differs.
+
+| Boot | Systemist GGUF | Runs 1, 2, 3 | All-steps hash |
+|---|---|---|---|
+| 1 | Q8_0 alpha/beta | bit-identical | 0x3658a24e5c4bb2cc |
+| 2 | Q8_0 alpha/beta | bit-identical | 0x3658a24e5c4bb2cc |
+| 3 | Q8_0 alpha/beta | bit-identical | 0x3658a24e5c4bb2cc |
+| 4 | F32 alpha/beta (F19) | bit-identical | 0x7d9d48513b3e9398 |
+
+The logits are bit-identical within a boot and from boot to boot. This matches the code: the vendored kernels have
+no atomic instructions at all (no ATOM/RED macro in the SASS assembler), the MoE bucketing and scatter are
+written atomic-free, and every reduction (warp shuffles, shared memory, split chunks) runs in a fixed order.
+
+The conversation's input is what changes: its tool result is `cpuinfo()`, whose `cpu MHz` line is the TSC
+calibrated at boot (3295.262, 3295.495, 3295.833, 3295.386 MHz on the four boots). With different ids the CPU
+engine changes too: in the three boots above its own ids hash differs every time and its top-2 gap at token 877 is
+0.112, 0.042, 0.100. Conversations with fixed tool output (`/proc/version`) give the same CPU and GPU ids hashes on
+all four boots. The agent check prints both hashes now (`ids fnv cpu .. gpu ..`).
+
+Impact: none of the state code relies on GPU bit-exactness anyway. Snapshots keep the token ids; a restore on the
+GPU re-prefills them, the CPU fallback and `snap::cpu_resync` replay them on the CPU (bit-exact, checked by the
+fallback run's state hash). What the GPU decides is fixed once it is in the ids. One thing a re-prefill does change:
+logits after a restore are computed through other prefill chunks than the original incremental steps, so a turn
+regenerated after `/undo` on the GPU can pick differently at a near tie than the first time. That is a different
+path, not nondeterminism: the same path gives the same bytes.
+
+## F19: systemist GGUF with F32 alpha/beta
+
+The GGUF was converted again from the same merged weights with llama.cpp b11884's `convert_hf_to_gguf.py` and a
+one-line local change that keeps `ssm_alpha.weight` and `ssm_beta.weight` in F32 (bf16 to f32, as the asmbin
+exporter's `put_f32` does), `--outtype q8_0 --no-mtp`. Against the Q8_0 file: the same 320 tensors, the 36
+alpha/beta tensors F32 instead of Q8_0, every other tensor byte-identical, metadata identical. The upstream engine
+takes it without changes: the fused Q8 QKV/Z/alpha/beta projection is skipped for these layers and the separate
+GEMV path handles F32 (engine ready in 651 ms; decode 169.8 tok/s with the engine's greedy head instead of 175.8,
+153.5 instead of 158.0 through llm.rs: four GEMV launches instead of one fused one per DeltaNet layer).
+
+A1 boot check on this pair: still `GPU CHECK FAIL` (worst prefill cos 0.999677, was 0.999669; worst decode-step cos
+0.994412, was 0.994554). "Explain how a CPU cache works" still splits at token 3 where the CPU top-2 gap is 0.106.
+So the alpha/beta precision was not the cause; the split is the engines' arithmetic at a gap just above the 0.05
+near-tie line. The agent check passes (2 of 3 conversations identical, the third being the cpuinfo one above).
+
 ## Default build
 
 `make iso` without GPU=1 compiles none of it (`llm::gpu_on()` is false, every other hook is behind
@@ -144,5 +191,5 @@ above 1000 positions in the vendored tree. Verdict: precision only, nothing to r
 ## What is left
 
 - Speculative decoding and the background stream on the GPU (both need DeltaNet state copies in VRAM).
-- `.asmbin` to VRAM loader (the GPU still reads its own GGUF module); it would also give the GPU the asmbin's f32
-  `ssm_alpha`/`ssm_beta`.
+- `.asmbin` to VRAM loader (the GPU still reads its own GGUF module). For `ssm_alpha`/`ssm_beta` alone it is not
+  needed: an F32 GGUF does it (F19 above).

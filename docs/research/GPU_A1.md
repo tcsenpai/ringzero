@@ -50,7 +50,8 @@ this build only (Limine modules `gsp.bin`, `model.gguf`) and are never committed
 not releases.
 
 Kernel command line (`GPU_CMDLINE`): `gpu=off` (skip everything), `gpu=probe` (stop after the PCI probe),
-`gpu.poweroff` (power off after the boot check).
+`gpu.poweroff` (power off after the boot check). Measurements: `gpu.longcheck` and `gpu.agentcheck` (GPU A2), `gpu.detcheck`
+(GPU logits bit for bit over three runs, F20 in GPU A2).
 
 ## Boot flow
 
