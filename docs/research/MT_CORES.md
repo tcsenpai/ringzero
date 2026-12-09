@@ -12,8 +12,8 @@
   adopted the current `tp_gen` and set the word back to 1. Without this a worker that slept through jobs could latch
   an old generation and claim a chunk of the next job while the BSP is still writing its parameters.
   Default: prefill `0` (all cores). Decode: `0` on bare metal, 3/4 of the CPUs when CPUID leaf 1 reports a
-  hypervisor (6 of 8 vCPUs), from the numbers below. GPU turns: 1 thread, so the 7 workers sleep instead of spinning
-  while the BSP waits on the GPU. That last default is untested on GPU hardware (no GPU window).
+  hypervisor (6 of 8 vCPUs), from the numbers below. GPU turns: 1 thread, so the workers sleep instead of spinning
+  while the BSP waits on the GPU (measured on an RTX 3080, F23 below).
 - **T171, function job.** Job kind `tp_K = 3` (`tp_run`, `smp::run(n, ctx, f)`) calls `f(ctx, lo, hi, tid)` on
   chunks of `[0, n)` taken from the shared `tp_next` counter, like the other kinds. Rules for `f` (it runs on the
   APs): no heap, no locks, a few KiB of stack (64 KiB AP stacks), no engine call, and it writes only the outputs of
@@ -106,8 +106,38 @@ placement does not use the topology: in a VM the guest's SMT pairs are not pinne
 placement bench there measures nothing real, and no bare-metal box was available. The data is exposed for the
 cpupm work (T160) and for a later placement change measured on real hardware.
 
+## F23: GPU phase on GPU hardware
+
+RTX 3080 Laptop (GA104M) passed through to a q35 + OVMF guest with 12 vCPUs, base Qwen3.5-2B (llama.cpp-rounded
+`.asmbin` on the CPU, the same GGUF on the GPU), `gpu.agentcheck`, one boot per ISO in one GPU window. The same build
+twice: `gpu_threads` 1 (the default) and `gpu_threads` 0 (all 12 threads, the behaviour before T170).
+
+| | gpu_threads 0 | gpu_threads 1 | GPU A2 (before T170) |
+|---|---:|---:|---:|
+| GPU CHECK, engine's own greedy decode (128 steps) | 175.02 tok/s | 175.75 tok/s | 175.2 tok/s |
+| GPU CHECK, bench through llm.rs (64 tokens, CPU sampler) | 156.42 tok/s | 157.78 tok/s | 157.3 tok/s |
+| Agent turns, `[decode]` lines (5 turns; a 3-token answer at 75 in both) | 108.1 to 150.7 tok/s | 109.0 to 151.5 tok/s | 108 to 153 tok/s |
+| Agent decode steps alone (engine + logits + loop) | 150.2, 163.5, 168.3 tok/s | 150.7, 164.2, 168.6 tok/s | |
+| GPU AGENT CHECK | PASS, fallback ok | PASS, fallback ok | PASS, fallback ok |
+
+Same context ids in both runs (2 of 3 conversations identical CPU vs GPU, 1234 of 1407 tokens identical before the
+first difference, the same difference as GPU A2's base 2B run). The GPU speed does not change with the workers
+asleep (within 1%); 1 thread is kept as the default because it stops 11 cores spinning for nothing.
+
+Do the workers sleep? `tp_n_excl` (new, engine/smp.asm) counts excluded workers in `hlt`, sampled at every GPU
+decode step. It read 3.00 of 11 at every step: the 3 workers above the CPU decode count (9 of 12 under a
+hypervisor), which were already asleep. The other 8 were not in that `hlt`. Code reading found the gap: a worker
+leaves the spin loop for the excluded-worker `hlt` only on its way out of a job, and a GPU turn runs no CPU job, so a
+worker that was spinning when the BSP lowered the count (park off during a generation with the default `Park::Idle`)
+would spin through the whole GPU turn. Fix: the spin loop checks `tp_n_threads` and goes to the excluded-worker wait
+at once. With the fix (second window, same check, PASS, 157.60 tok/s through llm.rs, the same ids) the counter
+still read 3: in this check the other 8 were parked in the idle-park `hlt` (counted in `tp_n_parked`), left there
+by the CPU run before it; with the fix none of them can be spinning, since a spinning excluded worker would move to
+the excluded `hlt` within one loop. The case the fix covers in normal use is a turn that ran a CPU pool job (recall
+embedding, the memory index search) before its GPU decode. `/proc/driver/nvidia/decode_stats` now shows both
+counters ("workers in hlt: N excluded + M parked"); that line was added after the windows and is not measured.
+
 ## Limits
 
-- GPU phase default (1 thread) is untested on GPU hardware.
 - The decode default is VM-only; bare-metal numbers are missing.
 - Excluded workers sleep only with x2APIC and parking not `off` (no xAPIC MMIO wake yet).
