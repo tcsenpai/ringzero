@@ -180,7 +180,7 @@ $(BUILD)/%.img:
 # guest has the image open (stop it first: !poweroff).
 # M8: the common set (sqlite3, jq, lua, python3, kibi next to coreutils, rg, qjs) and CPython's stdlib in
 # /lib/python3.15 (files are replaced, the __pycache__ that python3 writes on the disk stays), and the inputs of
-# docs/DEMOS.md in /demo (tools/demo). J = build threads.
+# docs/DEMOS.md in /demo (tools/demo). T186: third-party licenses in /usr/share/licenses/<app>. J = build threads.
 WASM_DIR ?= $(BUILD)/wasm
 J ?= 12
 wasm-apps: $(DISK)
@@ -190,6 +190,8 @@ wasm-apps: $(DISK)
 	mcopy -o -i $(DISK) $(WASM_DIR)/*.wasm ::/bin/
 	mmd -i $(DISK) ::/lib 2>/dev/null || true
 	mcopy -o -s -i $(DISK) $(WASM_DIR)/lib/python3.15 ::/lib/
+	for d in usr usr/share usr/share/licenses; do mmd -i $(DISK) ::/$$d 2>/dev/null || true; done
+	mcopy -o -s -i $(DISK) $(WASM_DIR)/licenses/* ::/usr/share/licenses/
 	mmd -i $(DISK) ::/demo 2>/dev/null || true
 	mcopy -o -i $(DISK) tools/demo/* ::/demo/
 	mdir -i $(DISK) ::/bin

@@ -14,6 +14,7 @@
 #   lua.wasm        Lua, built with wasi-sdk; setjmp/longjmp via Binaryen's Asyncify (tools/wasm/c)
 #   python3.wasm    CPython, the wasm32-wasip1 release build from brettcannon/cpython-wasi-build (a CPython
 #                   core developer's builds, the ones the CPython docs point to), its stdlib in lib/python3.15
+# T186: licenses/<app>/LICENSE next to them, for /usr/share/licenses/<app> (lua: the MIT notice at the end of lua.h)
 set -eu
 OUT=${1:-build/wasm}
 J=${J:-12} # build threads
@@ -110,6 +111,12 @@ cc_init() {
     # -O2 first may inline rz_setjmp into its caller, and then a longjmp traps (unreachable)
     "$B/bin/wasm-opt" --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
         --asyncify -O2 --strip-debug "$o/lua-plain.wasm" -o "$OUT/lua.wasm"
+}
+[ -e "$OUT/licenses/lua/LICENSE" ] || {
+    fetch https://www.lua.org/ftp/lua-$LUA.tar.gz $LUA_SHA
+    mkdir -p "$OUT/licenses/lua"
+    tar xzf "$DL/lua-$LUA.tar.gz" -O lua-$LUA/src/lua.h | sed -n '/^\* Copyright (C)/,/^\*\*\*\*/{/^\*\*\*\*/d;s/^\* \{0,1\}//;p}' >"$OUT/licenses/lua/LICENSE"
+    grep -q 'Permission is hereby granted' "$OUT/licenses/lua/LICENSE" || { rm -f "$OUT/licenses/lua/LICENSE"; echo "no license in lua.h"; exit 1; }
 }
 [ -e "$OUT/python3.wasm" ] || {
     fetch https://github.com/brettcannon/cpython-wasi-build/releases/download/v$PY/python-$PY-wasi_sdk-$PY_SDK.zip $PY_SHA

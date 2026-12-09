@@ -818,7 +818,7 @@ so GPL-2.0-only Linux driver code stays borrowable.
 | jaq (crates.io, `--no-default-features`: no mimalloc) | 3.2.0 | MIT | `/bin/jq.wasm` |
 | kibi (crates.io) | 0.3.2 | MIT OR Apache-2.0 | `/bin/kibi.wasm` |
 | SQLite amalgamation (sqlite.org), shell + library | 3.54.1 | Public domain | `/bin/sqlite3.wasm` |
-| Lua (lua.org) | 5.4.8 | MIT | `/bin/lua.wasm` |
+| Lua (lua.org) | 5.4.8 | MIT | `/bin/lua.wasm`, its license in `/usr/share/licenses/lua` (T186) |
 | CPython wasm32-wasip1 build (brettcannon/cpython-wasi-build release, python.wasm + `lib/python3.15`) | 3.15.2 (wasi-sdk 33) | PSF-2.0 (bundled expat MIT, libmpdec BSD-2-Clause, HACL* MIT) | `/bin/python3.wasm`, `/lib/python3.15` |
 | wasi-sdk (clang + wasi-libc, build tool; wasi-libc is linked into sqlite3 and lua) | 34 | Apache-2.0 WITH LLVM-exception; wasi-libc MIT + Apache-2.0 (musl parts MIT) | C programs for WASI |
 | XCC (`make xcc`: fetched at a pinned commit by `tools/xcc.sh`, built on the host, not vendored, on the disk only with its license in `/usr/share/licenses/xcc`) | commit 761375d (wcc 0.1.13) | MIT | `/bin/cc.wasm`, `/usr/include`, `/usr/lib/wlibc.a`, `/usr/lib/wcrt0.a` |
