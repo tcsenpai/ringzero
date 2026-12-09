@@ -139,7 +139,6 @@ command line and the end marker `GPU CHECK|CPU engine only|GPU engine off|engine
 
 ## What is left
 
-- The agent, chat sessions and the boot prefix snapshot stay on the CPU engine: the KV and DeltaNet state live in
-  VRAM, so snapshot, hibernation and multi-session need a GPU-side save/restore.
-- Snapshot, hibernation and chat sessions on the GPU: out of scope (KV and DeltaNet state live in VRAM).
+- The agent, chat sessions and snapshot restores on the GPU: done in GPU A2 (`docs/research/GPU_A2.md`), by
+  re-prefill from the token history.
 - `.asmbin` to VRAM loader (today the GPU reads its own GGUF module).
