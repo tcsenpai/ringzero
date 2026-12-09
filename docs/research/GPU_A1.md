@@ -12,6 +12,8 @@ Upstream: alesha-pro/llm.asm (MIT), commit 4329d9dd47dbe6484dba1863e0409ae3583f8
 with its license. Local changes to upstream files:
 
 - `baremetal/drivers/nvidia_ga10x/pci_ids.inc`: one row for 10de:249c (RTX 3080 Laptop, GA104M).
+- `baremetal/drivers/nvidia_ga10x/ga10x_m1.inc`: gspFwHeapSize aligned down to 1 MiB, as R610 does (upstream
+  90735c7, backported).
 - `baremetal/data.inc`, `baremetal/state.inc`: the includes of the upstream UI, network, OS shell and the embedded
   engine image are skipped when `RINGZERO_GPU` is defined.
 

@@ -763,6 +763,7 @@ ga102_run_fwsec_frts:
     mov [rdi+13*8],rax                  ; gspFwHeapOffset
     mov rdx,[wpr_out+4*8]
     sub rdx,rax
+    and rdx,-0x100000                   ; R610: ALIGN_DOWN(gspFwOffset - heapOffset, 1 MiB)
     mov [rdi+14*8],rdx                  ; gspFwHeapSize
     mov rax,[wpr_out+4*8]
     mov [rdi+15*8],rax                  ; gspFwOffset
