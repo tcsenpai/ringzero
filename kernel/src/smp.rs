@@ -95,12 +95,64 @@ fn enable_lapic() {
     }
 }
 
+/// T172: where a CPU sits, from CPUID on that CPU (leaf 0x1F, else 0xB; hybrid core type from leaf 0x1A).
+#[derive(Clone, Copy)]
+pub struct Topo {
+    pub x2apic: u32,
+    /// x2APIC id bits below the core level (SMT) and below the package level
+    pub smt_shift: u32,
+    pub pkg_shift: u32,
+    /// leaf 0x1A core type: 0x20 = E-core (Atom), 0x40 = P-core (Core), 0 = not a hybrid CPU
+    pub core_type: u8,
+}
+
+static mut TOPO: [Topo; 64] = [Topo { x2apic: 0, smt_shift: 0, pkg_shift: 0, core_type: 0 }; 64];
+
+fn read_topo() -> Topo {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    let max = unsafe { __cpuid(0) }.eax;
+    let leaf = [0x1F, 0xB].into_iter().find(|&l| max >= l && unsafe { __cpuid_count(l, 0) }.ebx & 0xFFFF != 0);
+    let mut t = Topo { x2apic: unsafe { __cpuid(1) }.ebx >> 24, smt_shift: 0, pkg_shift: 32, core_type: 0 };
+    if let Some(l) = leaf {
+        t.x2apic = unsafe { __cpuid_count(l, 0) }.edx;
+        for sub in 0..8 {
+            let r = unsafe { __cpuid_count(l, sub) };
+            let kind = (r.ecx >> 8) & 0xFF; // 1 SMT, 2 core, 3 module, 4 tile, 5 die
+            if kind == 0 {
+                break;
+            }
+            if kind == 1 {
+                t.smt_shift = r.eax & 0x1F;
+            }
+            t.pkg_shift = r.eax & 0x1F; // the last level's shift: the bits below the package
+        }
+    }
+    if max >= 0x1A && unsafe { __cpuid_count(7, 0) }.edx & (1 << 15) != 0 {
+        t.core_type = (unsafe { __cpuid_count(0x1A, 0) }.eax >> 24) as u8;
+    }
+    t
+}
+
+/// The topology of worker thread i (0 = BSP).
+pub fn topo(i: u64) -> Topo {
+    unsafe { (*addr_of!(TOPO))[i as usize & 63] }
+}
+
+/// (package, core) of thread i: threads with the same pair are SMT siblings.
+pub fn core_of(i: u64) -> (u32, u32) {
+    let t = topo(i);
+    let pkg = if t.pkg_shift >= 32 { 0 } else { t.x2apic >> t.pkg_shift };
+    let core = (t.x2apic >> t.smt_shift) & ((1u64 << t.pkg_shift.saturating_sub(t.smt_shift).min(32)) - 1) as u32;
+    (pkg, core)
+}
+
 /// AP stack size (AP_STACK_SIZE in engine/smp.asm).
 const AP_STACK: u64 = 64 << 10;
 
 /// Called by ap_limine_entry on each AP's own stack, before enable_avx_fpu and the worker loop.
 #[unsafe(no_mangle)]
 extern "C" fn ap_init(tid: u64) {
+    unsafe { (*addr_of_mut!(TOPO))[tid as usize & 63] = read_topo() }; // T172: before tp_n_online counts this AP
     idt::load(tid as usize);
     enable_lapic();
     // T112: the lowest page of this AP's stack becomes its guard page
@@ -283,6 +335,7 @@ pub fn run_selftest() -> (bool, u64) {
 
 /// Release every AP into the asm worker loop. Returns the number of worker threads (BSP included).
 pub fn start(mp: &MpResponse) -> u64 {
+    unsafe { (*addr_of_mut!(TOPO))[0] = read_topo() }; // T172
     let x2 = mp.flags().contains(mp::ResponseFlags::X2APIC);
     X2APIC.store(x2, Relaxed);
     let deadline = unsafe { core::arch::x86_64::__cpuid(1) }.ecx & (1 << 24) != 0;

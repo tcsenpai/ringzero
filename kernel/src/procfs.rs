@@ -90,8 +90,9 @@ fn cpuinfo(o: &mut String) {
     flags(&mut fl);
     for i in 0..n {
         // T55: the flags once (about 70 tokens per core in a cat)
-        let _ = writeln!(o, "processor\t: {}\nmodel name\t: {}\ncpu MHz\t\t: {}.{:03}\ncpu cores\t: {}\nrole\t\t: {}\nflags\t\t:{}\n",
-            i, unsafe { (*core::ptr::addr_of!(sys::BRAND)).as_str() }, mhz / 1000, mhz % 1000, n, crate::sysfs::role(i),
+        let (pkg, core) = smp::core_of(i); // T172
+        let _ = writeln!(o, "processor\t: {}\nmodel name\t: {}\ncpu MHz\t\t: {}.{:03}\nphysical id\t: {}\ncore id\t\t: {}\napicid\t\t: {}\ncpu cores\t: {}\nrole\t\t: {}\nflags\t\t:{}\n",
+            i, unsafe { (*core::ptr::addr_of!(sys::BRAND)).as_str() }, mhz / 1000, mhz % 1000, pkg, core, smp::topo(i).x2apic, n, crate::sysfs::role(i),
             if i == 0 { fl.as_str() } else { " as processor 0" });
     }
 }

@@ -33,6 +33,32 @@ pub fn phase_write(p: usize, data: &[u8]) -> Result<(), &'static str> {
     smp::set_phase_threads(p, n)
 }
 
+/// T172: Linux cpulist format of the threads where keep(i): "0-3,6".
+fn cpulist(keep: impl Fn(u64) -> bool) -> String {
+    let n = smp::MAX_THREADS.load(Relaxed);
+    let mut o = String::new();
+    let mut i = 0;
+    while i < n {
+        if !keep(i) {
+            i += 1;
+            continue;
+        }
+        let j = (i..n).find(|&j| !keep(j)).unwrap_or(n);
+        let sep = if o.is_empty() { "" } else { "," };
+        o += &if j - i == 1 { format!("{}{}", sep, i) } else { format!("{}{}-{}", sep, i, j - 1) };
+        i = j;
+    }
+    o
+}
+
+/// T172: files of devices/system/cpu/cpuN/topology/
+const TOPO_FILES: [&str; 4] = ["physical_package_id", "core_id", "thread_siblings_list", "core_cpus_list"];
+
+/// T172: hybrid CPUs, as Linux: /sys/devices/cpu_core/cpus (P-cores) and /sys/devices/cpu_atom/cpus (E-cores).
+fn hybrid() -> bool {
+    (0..smp::MAX_THREADS.load(Relaxed)).any(|i| smp::topo(i).core_type != 0)
+}
+
 fn addr(d: u8, f: u8) -> String {
     format!("0000:00:{:02x}.{}", d, f)
 }
@@ -61,6 +87,11 @@ fn nodes() -> Vec<String> {
     for i in 0..smp::MAX_THREADS.load(Relaxed) {
         v.push(format!("devices/system/cpu/cpu{}/", i));
         v.push(format!("devices/system/cpu/cpu{}/role", i));
+        v.push(format!("devices/system/cpu/cpu{}/topology/", i));
+        v.extend(TOPO_FILES.iter().map(|f| format!("devices/system/cpu/cpu{}/topology/{}", i, f)));
+    }
+    if hybrid() {
+        v.extend(["devices/cpu_core/", "devices/cpu_core/cpus", "devices/cpu_atom/", "devices/cpu_atom/cpus"].map(String::from));
     }
     v
 }
@@ -94,6 +125,8 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
     let v: String = match r {
         "devices/system/cpu/online" | "devices/system/cpu/possible" => range(cpus),
         "devices/system/cpu/inference" => range(smp::base_threads()),
+        "devices/cpu_core/cpus" if hybrid() => cpulist(|i| smp::topo(i).core_type == 0x40),
+        "devices/cpu_atom/cpus" if hybrid() => cpulist(|i| smp::topo(i).core_type == 0x20),
         _ if phase_param(r).is_some() => format!("{}", smp::phase_threads(phase_param(r)?)),
         POWER => String::from("disk"),
         #[cfg(feature = "gpu")]
@@ -109,6 +142,15 @@ pub fn read(r: &str) -> Option<Vec<u8>> {
             if let Some(n) = r.strip_prefix("devices/system/cpu/cpu").and_then(|x| x.strip_suffix("/role")) {
                 let i: u64 = n.parse().ok().filter(|&i| i < cpus)?;
                 String::from(role(i))
+            } else if let Some((n, f)) = r.strip_prefix("devices/system/cpu/cpu").and_then(|x| x.split_once("/topology/")) {
+                let i: u64 = n.parse().ok().filter(|&i| i < cpus)?;
+                let (pkg, core) = smp::core_of(i);
+                match f {
+                    "physical_package_id" => format!("{}", pkg),
+                    "core_id" => format!("{}", core),
+                    "thread_siblings_list" | "core_cpus_list" => cpulist(|j| smp::core_of(j) == (pkg, core)),
+                    _ => return None,
+                }
             } else {
                 let rest = r.strip_prefix("bus/pci/devices/")?;
                 let (a, k) = rest.split_once('/')?;
@@ -146,6 +188,7 @@ pub fn power_write(data: &[u8]) -> Result<(), &'static str> {
 pub fn selftest() -> bool {
     entry("") == Some((true, 0)) && entry("devices/system/cpu") == Some((true, 0)) && entry("nope").is_none()
         && read("devices/system/cpu/online").is_some_and(|v| v.ends_with(b"\n")) && range(8) == "0-7"
+        && cpulist(|i| i == 0) == "0" && read("devices/system/cpu/cpu0/topology/core_cpus_list").is_some_and(|v| v.starts_with(b"0"))
         && list("power").is_some_and(|v| v == vec![(String::from("state"), false, 5)])
         && power_write(b"mem").is_err() && power_write(b"x").is_err()
         && phase_param("module/ringzero/parameters/decode_threads") == Some(smp::DECODE) && phase_param("module/ringzero/parameters/x_threads").is_none()
