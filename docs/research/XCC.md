@@ -154,6 +154,11 @@ No `delegate`, no `catch_all`, one tag of type `(i32)`.
 - Checked on the host first with the same file (a test harness that lowers, validates with exceptions off, and
   runs under wasmtime with exceptions off): XCC's longjmp test, all 6 groups OK. Not Asyncify: nothing runs on the
   host, the lowering is in the kernel, so programs built on ringzero get it.
+- The bytes are untrusted and the lowering runs in ring 0, so the whole module is first validated by wasmparser
+  (legacy exceptions on); every index taken from the module is checked as well. `tools/wasm/eh_bad.py` writes three
+  malformed modules with a tag section (a call to a missing function in a try, `rethrow 5`, a cut code section): on
+  ringzero each prints an `exceptions:` error, nothing runs, and the kernel goes on (the longjmp test and
+  `check.lua` passed again in the same boot, SELFTEST PASS, state hash unchanged).
 - Unsupported, refused with an `exceptions:` message: `delegate`, a `try` with a result type or more than one
   catch, other payload types, imported or exported tags, exnref.
 

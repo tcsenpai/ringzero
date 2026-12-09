@@ -32,7 +32,7 @@ fn leb(out: &mut Vec<u8>, mut v: u32) {
 fn read_leb(b: &[u8], p: &mut usize) -> Result<u32, String> {
     let (mut v, mut shift) = (0u32, 0);
     loop {
-        let x = *b.get(*p).ok_or("truncated module")?;
+        let x = *b.get(*p).ok_or("exceptions: truncated module")?;
         *p += 1;
         v |= ((x & 0x7f) as u32) << shift;
         if x & 0x80 == 0 {
@@ -40,7 +40,7 @@ fn read_leb(b: &[u8], p: &mut usize) -> Result<u32, String> {
         }
         shift += 7;
         if shift > 28 {
-            return Err(String::from("bad leb128"));
+            return Err(String::from("exceptions: bad leb128"));
         }
     }
 }
@@ -152,7 +152,7 @@ pub fn lower(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
         p += 1;
         let n = read_leb(wasm, &mut p)? as usize;
         if p + n > wasm.len() {
-            return Err(String::from("truncated section"));
+            return Err(String::from("exceptions: truncated section"));
         }
         secs.push((id, p, p + n));
         p += n;
@@ -161,6 +161,11 @@ pub fn lower(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
         return Ok(None);
     }
     let e = |e: wasmparser::BinaryReaderError| format!("exceptions: {}", e);
+    // untrusted bytes in ring 0: the whole module is validated (legacy exceptions on) before anything below indexes
+    // by its values; wasmi validates the lowered module again with its own features
+    let mut features = wasmparser::WasmFeatures::default();
+    features.insert(wasmparser::WasmFeatures::LEGACY_EXCEPTIONS);
+    wasmparser::Validator::new_with_features(features).validate_all(wasm).map_err(|x| format!("exceptions: invalid module: {}", x))?;
     let rd = |s: usize, t: usize| BinaryReader::new(&wasm[s..t], s);
     let mut types: Vec<(Vec<ValType>, Vec<ValType>)> = Vec::new();
     let mut funcs: Vec<u32> = Vec::new(); // type of every function, imported first
@@ -242,7 +247,7 @@ pub fn lower(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let mut ops = b.get_operators_reader().map_err(e)?;
         while !ops.eof() {
             match ops.read().map_err(e)? {
-                Operator::Throw { .. } | Operator::Rethrow { .. } | Operator::CallIndirect { .. } => may[i] = true,
+                Operator::Throw { .. } | Operator::Rethrow { .. } | Operator::CallIndirect { .. } => may[i] = true, // i < nd
                 Operator::Call { function_index } if function_index >= nimp => callees[i].push(function_index - nimp),
                 _ => {}
             }
@@ -251,7 +256,7 @@ pub fn lower(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
     loop {
         let mut changed = false;
         for i in 0..nd {
-            if !may[i] && callees[i].iter().any(|&c| may[c as usize]) {
+            if !may[i] && callees[i].iter().any(|&c| may.get(c as usize).copied().unwrap_or(true)) {
                 may[i] = true;
                 changed = true;
             }
@@ -367,7 +372,7 @@ pub fn lower(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
                 }
                 Operator::Call { function_index } => {
                     fx.out.extend_from_slice(raw);
-                    if function_index >= nimp && may[(function_index - nimp) as usize] {
+                    if function_index >= nimp && may.get((function_index - nimp) as usize).copied().unwrap_or(true) {
                         fx.check()?;
                     }
                 }
@@ -432,7 +437,7 @@ pub fn lower(wasm: &[u8]) -> Result<Option<Vec<u8>>, String> {
                 let mut c = Vec::new();
                 leb(&mut c, r.count() + 1);
                 c.extend_from_slice(&wasm[r.original_position()..t]);
-                leb(&mut c, funcs[start.unwrap_or(0) as usize]);
+                leb(&mut c, *funcs.get(start.unwrap_or(0) as usize).ok_or("bad _start index")?);
                 section(&mut out, 3, &c);
             }
             7 if start.is_some() => {

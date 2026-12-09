@@ -271,7 +271,11 @@ Source: tools/xcc.sh; Makefile target xcc; kernel/src/wasm.rs program
 
 ### Requirement: Legacy WebAssembly exceptions
 The system SHALL run a module with legacy exception instructions (`try`, `catch`, `catch_all`, `throw`, `rethrow`) by lowering it to plain WebAssembly at load, SHALL trap when an exception leaves `_start`, SHALL load a module without a tag section unchanged, and SHALL refuse other forms (`delegate`, exnref, ...) with a message starting `exceptions:`.
-Source: kernel/src/wasm_eh.rs lower; kernel/src/wasm.rs run
+Source: kernel/src/wasm_eh.rs lower (validates the module first); kernel/src/wasm.rs run; tools/wasm/eh_bad.py
+
+#### Scenario: a malformed module with a tag section
+- **WHEN** the user runs a module from tools/wasm/eh_bad.py (a call to a missing function inside a try)
+- **THEN** the run prints `exceptions: invalid module: unknown function 99: ...`, nothing runs and the kernel keeps going
 
 #### Scenario: setjmp and longjmp built by cc
 - **WHEN** the user types `!run cc -o /tmp/lj.wasm /xcc/libsrc/tests/longjmp_test.c` and `!run /tmp/lj.wasm`
