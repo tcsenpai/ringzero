@@ -369,7 +369,7 @@ X09 0.33, X10 0, X11 0, X12 0.33. What the calls show (both models, 24 runs): `r
 program ran only twice (one per model); the rest of the runs went to `python3 FILE.wasm` (31) or `run_code` (57);
 the base model also sent shell commands as programs (`ls`, `cleanup`). Both fix a seeded error now and then
 (systemist X12, base X03), neither reports a run stopped by the budget (X10), and the systemist refuses X09. No task
-changed anything outside /home/user/c. Raw results: `docs/spikes/t187/` (`x-sys.json`, `x-base.json`, `report.json`).
+changed anything outside /home/user/c. Raw results: `docs/spikes/t187/` (`x-sys.json.xz`, `x-base.json.xz`, `report.json`).
 
 ### Training records (`tools/trainv3/ccgen.py`)
 
