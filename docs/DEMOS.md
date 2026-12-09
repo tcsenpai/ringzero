@@ -9,7 +9,7 @@ How to type them: each block is one or more lines for the ringzero prompt (seria
 QEMU window). `!run NAME ARGS` runs `/bin/NAME.wasm` (a coreutils tool when there is no such file); `"..."` keeps
 spaces in one argument, `< FILE` is stdin. Programs started from the shell have the console as their terminal:
 REPLs read typed lines (Enter sends a line, Ctrl-D ends the input, Ctrl-C stops the program). The agent runs the
-same programs with its `run_wasm` tool, without a terminal (stdin is empty) and with a 10 s budget.
+same programs with its `run_wasm` tool, without a terminal (stdin is empty) and with the same budget (wasm_timeout, 60 s by default).
 
 Some blocks use a note file and a JSON file; create them first:
 

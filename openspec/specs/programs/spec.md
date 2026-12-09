@@ -42,12 +42,12 @@ Source: kernel/src/wasm.rs program, split, tok_cut, selftest; kernel/src/main.rs
 - **THEN** the run is refused with `unterminated quote`
 
 ### Requirement: WASI time budget in fuel slices
-The system SHALL give a shell WASI run the seconds in /sys/module/ringzero/parameters/wasm_timeout (default 60, 1 to 86400) and an agent `run_wasm` run 10000 ms, SHALL check the deadline between fuel slices of 10,000,000, and SHALL stop a run past it with `stopped: time budget exceeded`.
-Source: kernel/src/wasm.rs SHELL_S, PARAM, param_read, param_write, shell_cmd, SLICE, out, stop, run, status; kernel/src/sysfs.rs nodes, read; kernel/src/fs.rs write
+The system SHALL give a shell or agent WASI run the seconds in /sys/module/ringzero/parameters/wasm_timeout (default 60, 1 to 86400), SHALL check the deadline between fuel slices of 10,000,000, and SHALL stop a run past it with `stopped: time budget exceeded` (the agent's result adds the budget and the file).
+Source: kernel/src/wasm.rs SHELL_S, PARAM, param_read, param_write, budget, shell_cmd, tool, SLICE, out, stop, run, status; kernel/src/sysfs.rs nodes, read; kernel/src/fs.rs write
 
 #### Scenario: runaway loop from the agent
 - **WHEN** a `run_wasm` program loops forever
-- **THEN** it is stopped after about 10000 ms and the tool result ends with `[stopped: time budget exceeded]`
+- **THEN** it is stopped after about 60 s (wasm_timeout) and the tool result ends with `[stopped: time budget exceeded (60 s, set in /sys/module/ringzero/parameters/wasm_timeout)]`
 
 #### Scenario: REPL waits for the user
 - **WHEN** a shell run blocks reading a typed line for 90 s
