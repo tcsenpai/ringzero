@@ -169,6 +169,9 @@ keeps its 1 MB cap).
 ### Lua 5.4.8 built on ringzero
 
 `make lua-src` (`tools/lua.sh`) fetches Lua 5.4.8 and its test suite (sha256 pinned), patches them, and copies
+T194 note: the `rz` layer below has since moved into XCC's libc (docs/research/SBASE.md); Lua now builds without it,
+`tools/lua.sh` no longer copies it and the commands drop `-Iusr/src/lua/rz` and `rz.c`. The text below is T185's record.
+
 to `/usr/src/lua` on the disk: `src` (the 34 files and headers), `rz` (libc additions), `tests` (the official
 test files), `o` (objects), `check.lua`, `repl.txt`. It also writes `build/lua/cmds.txt`, the ringzero
 commands: one `!run cc -Iusr/src/lua/rz -O2 -c -o usr/src/lua/o/X.o usr/src/lua/src/X.c` per file (33, luac.c
