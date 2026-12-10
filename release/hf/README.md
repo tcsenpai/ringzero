@@ -36,14 +36,16 @@ standard format (merged safetensors and the LoRA adapter) are in their own repos
 
 | File | Edition | Guest RAM |
 |---|---|---|
-| `ringzero-0.1.3-4b-q4.iso` | 4B systemist (Q4 MLP, Q8 attention) + Qwen3-Embedding-0.6B + goal judge, recommended | 8 GB |
-| `ringzero-0.1.3-2b-q8.iso` | 2B systemist Q8 + Qwen3-Embedding-0.6B + goal judge, smaller and faster | 6 GB |
-| `SHA256SUMS` | checksums of the 0.1.3 files | |
+| `ringzero-0.2.0-4b-q4.iso` | 4B systemist (Q4 MLP, Q8 attention) + Qwen3-Embedding-0.6B + goal judge, recommended | 8 GB |
+| `ringzero-0.2.0-2b-q8.iso` | 2B systemist Q8 + Qwen3-Embedding-0.6B + goal judge, smaller and faster | 6 GB |
+| `SHA256SUMS` | checksums of the 0.2.0 files | |
 
-Current release: 0.1.3 "Think Twice" (beta). Both editions ship the systemist tool-call fine-tunes of Qwen3.5
-and the goal judge, off by default (`!set judge on`). 0.1.3 has a new 2B systemist (sealed test, turn outcome:
-stock 73.1%, 0.1.2 88.5%, 0.1.3 94.5%); the 4B systemist is new too (71 of 84 TASKBENCH tasks done (0.1.2's 4B: 52)). The 0.1.2 (`ringzero-0.1.2-*.iso`), 0.1.1 (`ringzero-0.1.1-*.iso`) and 0.1.0 (`ringzero-beta-*.iso`)
-images stay in this repository; their checksums are on the GitHub releases v0.1.2, v0.1.1 and v0.1.0-beta.
+Current release: 0.2.0, the Toolbox Release (beta). It keeps the 0.1.3 models (the 2B and 4B systemist tool-call fine-tunes
+of Qwen3.5 and the goal judge, off by default: `!set judge on`) and adds programs: the preinstalled programs run
+precompiled on Wasmtime, a C compiler on the data disk, a client network (DHCP, DNS, ping, HTTPS fetches), a
+graphical desktop and kernel events (both off by default). The 0.1.3 (`ringzero-0.1.3-*.iso`), 0.1.2
+(`ringzero-0.1.2-*.iso`), 0.1.1 (`ringzero-0.1.1-*.iso`) and 0.1.0 (`ringzero-beta-*.iso`) images stay in this
+repository; their checksums are on the GitHub releases v0.1.3, v0.1.2, v0.1.1 and v0.1.0-beta.
 
 Engine files (`.asmbin`, the format the kernel loads; `make iso MODEL=path` boots any of them):
 
@@ -55,13 +57,13 @@ Engine files (`.asmbin`, the format the kernel loads; `make iso MODEL=path` boot
 | `qwen3-embed-0.6b-q8_0-v3.asmbin` | the embedder (stock) | Qwen/Qwen3-Embedding-0.6B |
 | `SHA256SUMS` | checksums of these files | |
 
-These are the 0.1.3 files. The 0.1.2 engine files had the same names and are in this repository's history, at
+These files are unchanged since 0.1.3. The 0.1.2 engine files had the same names and are in this repository's history, at
 [revision 6f17de0](https://huggingface.co/Pleistocene/ringzero/tree/6f17de051947/models) (`hf download Pleistocene/ringzero
 --revision 6f17de051947 ...`); their checksums are in that revision's `models/SHA256SUMS`.
 
 The data disk with the preinstalled programs (python3, sqlite3, jq, lua, QuickJS, ripgrep, coreutils, an
-editor) is on the GitHub release page of the repository
-(v0.1.3, `ringzero-0.1.3-disk.img.xz`).
+editor, the C compiler) is on the GitHub release page of the repository
+(v0.2.0, `ringzero-0.2.0-disk.img.xz`).
 
 ## Run
 

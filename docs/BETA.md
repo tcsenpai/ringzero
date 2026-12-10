@@ -1,6 +1,6 @@
 # ringzero beta
 
-Test builds of ringzero (current: 0.1.3, release notes in [release/NOTES.md](../release/NOTES.md)): an experimental operating system with a Qwen3.5 language model and the
+Test builds of ringzero (current: 0.2.0, release notes in [release/NOTES.md](../release/NOTES.md)): an experimental operating system with a Qwen3.5 language model and the
 Qwen3-Embedding-0.6B memory model running inside its own kernel (ring 0). It is for people who want to try the
 idea and tell us what breaks. It is not a daily-driver OS: it runs in QEMU/KVM, keeps your files on one FAT32
 disk image, and the model can be wrong.
@@ -9,9 +9,9 @@ disk image, and the model can be wrong.
 
 | File | Edition (boot banner) | Model | Guest RAM | Decode |
 |---|---|---|---:|---:|
-| `ringzero-0.1.3-4b-q4.iso` | `ringzero Qwen35@4b.q4-Qwen3@0.6b` | Qwen3.5-4B systemist (our tool-call fine-tune, new in 0.1.3), MLP in Q4_0, the rest Q8_0 (**recommended**: best tool use) | 8G | about 20 tok/s |
-| `ringzero-0.1.3-2b-q8.iso` | `ringzero Qwen35@2b-Qwen3@0.6b` | Qwen3.5-2B systemist Q8_0, new in 0.1.3 (faster, weaker tool use) | 6G | about 34 tok/s |
-| `disk.img` | - | the data disk for either ISO: 512 MiB FAT32 with python3, sqlite3, jq, lua, qjs, rg, coreutils, kibi in `/bin`, CPython's library in `/lib/python3.15`, the demo inputs in `/demo` | - | - |
+| `ringzero-0.2.0-4b-q4.iso` | `ringzero Qwen35@4b.q4-Qwen3@0.6b` | Qwen3.5-4B systemist (our tool-call fine-tune, since 0.1.3), MLP in Q4_0, the rest Q8_0 (**recommended**: best tool use) | 8G | about 20 tok/s |
+| `ringzero-0.2.0-2b-q8.iso` | `ringzero Qwen35@2b-Qwen3@0.6b` | Qwen3.5-2B systemist Q8_0, since 0.1.3 (faster, weaker tool use) | 6G | about 34 tok/s |
+| `disk.img` | - | the data disk for either ISO: 2048 MiB FAT32 (512 MiB before 0.2.0) with python3, sqlite3, jq, lua, qjs, rg, coreutils, kibi and the C compiler cc in `/bin` (precompiled for Wasmtime in `/var/lib/ringzero/cwasm`), CPython's library in `/lib/python3.15`, C headers and libc in `/usr/include` and `/usr/lib`, the demo inputs in `/demo` | - | - |
 
 Both editions include Qwen3-Embedding-0.6B for the memory index, the built-in manual with its vectors and, since
 0.1.2, the goal judge (decider-0.8b tune, `boot/judge.asmbin`, off by default: `!set judge on`). The systemist agents
@@ -61,7 +61,10 @@ Measured on the Linux build box (Ryzen AI 9 HX 370, QEMU 10.2 with KVM, 8 vCPUs)
   kernel stops at boot with `PANIC ... engine needs AVX2+FMA+F16C+XSAVE` (tested by removing each flag with
   `-cpu host,-avx2`, `-fma`, `-f16c`). AVX-512 and AVX-VNNI are not needed: `-cpu Haswell-noTSX` (AVX2 + FMA + F16C,
   no AVX-512, no VNNI) boots and runs a tool call and python3; VNNI, when present, only speeds up the prompt prefill.
-- **Disk**: `disk.img` is 512 MiB (FAT32, 64 MiB used by the programs and CPython's library, 447 MiB free). The first
+- **Disk**: `disk.img` was 512 MiB (FAT32, 64 MiB used by the programs and CPython's library, 447 MiB free). Since
+  0.2.0 it is 2048 MiB and also carries the C compiler and the precompiled `.cwasm` files (173 MiB): 1806 MiB free
+  on a fresh copy, 1590 MiB after a 4B session of 10 agent turns and 6 programs and its hibernation (boot cache
+  111 MiB, hibernation image 106 MiB). The first
   boot writes a 96 MiB prompt cache to it and every poweroff a hibernation image (91 to 197 MiB in the tests).
 - **Host**: Linux with KVM. Without KVM (TCG) it is not tested and would be far too slow.
 
@@ -77,19 +80,21 @@ Serial console in the terminal (Ctrl-A X quits QEMU; inside ringzero, `!poweroff
 
 ```sh
 qemu-system-x86_64 -enable-kvm -cpu host -M q35 -m 8G -smp 8 \
-  -cdrom ringzero-0.1.3-4b-q4.iso -boot d -no-reboot -display none -serial mon:stdio \
-  -drive file=my-disk.img,if=none,id=disk0,format=raw -device virtio-blk-pci,drive=disk0
+  -cdrom ringzero-0.2.0-4b-q4.iso -boot d -no-reboot -display none -serial mon:stdio \
+  -drive file=my-disk.img,if=none,id=disk0,format=raw -device virtio-blk-pci,drive=disk0 \
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0
 ```
 
 A window (framebuffer and PS/2 keyboard; `!kbd us` or `!kbd it` sets the layout), serial still in the terminal:
 
 ```sh
 qemu-system-x86_64 -enable-kvm -cpu host -M q35 -m 8G -smp 8 \
-  -cdrom ringzero-0.1.3-4b-q4.iso -boot d -no-reboot -vga std -display gtk -serial mon:stdio \
-  -drive file=my-disk.img,if=none,id=disk0,format=raw -device virtio-blk-pci,drive=disk0
+  -cdrom ringzero-0.2.0-4b-q4.iso -boot d -no-reboot -vga std -display gtk -serial mon:stdio \
+  -drive file=my-disk.img,if=none,id=disk0,format=raw -device virtio-blk-pci,drive=disk0 \
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0
 ```
 
-For the 2B edition use `ringzero-0.1.3-2b-q8.iso` and `-m 6G`. `-smp` is the number of cores the engine uses;
+For the 2B edition use `ringzero-0.2.0-2b-q8.iso` and `-m 6G`. The last line adds the network card (QEMU user networking); without it ringzero runs with no network. `-smp` is the number of cores the engine uses;
 `-cpu host` passes AVX2, FMA and F16C to the guest. The first boot prefills the system prompt (about 20 s on
 the 4B) and caches it on the disk; later boots load it. The prompt is `ringzero[main]>`: type a sentence for
 the agent, `/help` for the commands, `/man TOPIC` for the manual. Examples to paste: [DEMOS.md](DEMOS.md).
@@ -101,16 +106,16 @@ make model MODEL=4b QUANT=q4 && make model   # both models (about 14 GB of downl
 make beta                                    # build/beta: both ISOs, disk.img, SHA256SUMS
 ```
 
-A build of `main` after 0.1.3 differs from the 0.1.3 images: it has the client network (add
-`-netdev user,id=n0 -device virtio-net-pci,netdev=n0` to the QEMU line), the GraphicServer desktop (off by default),
-kernel events (off by default) and runs the `/bin` programs on Wasmtime. `make beta` builds the data disk and its
-precompiled `.cwasm` files first, since the kernel pins their hashes; an ISO built before the apps runs every program
-on wasmi. What changed: [CHANGELOG.md](../CHANGELOG.md).
+`make beta` builds the data disk (the programs, the C compiler and their precompiled `.cwasm` files) before the
+ISOs, since the kernel pins the `.cwasm` hashes; an ISO built before the apps runs every program on wasmi. The
+graphical desktop (`gui` on the kernel command line, or `!write /sys/module/ringzero/parameters/gui Y`) and kernel
+events are off by default. What changed: [CHANGELOG.md](../CHANGELOG.md).
 
 ## Known limits
 
-- QEMU/KVM only. Real hardware is not a beta target; only virtio-blk, the serial port, PS/2 and the framebuffer
-  are driven. No network.
+- QEMU/KVM only. Real hardware is not a beta target; only virtio-blk, virtio-net, the serial port, PS/2 and the
+  framebuffer are driven. The network is a client only (DHCP, DNS, ping, TCP and HTTPS from the shell and from
+  programs); the agent has no network tools.
 - The model can be wrong. Tool calls follow the tool schemas (0 malformed calls in the evals), but the model can
   pick the wrong tool or wrong values with high confidence: the `[confidence]` line catches about 5 of 8 wrong calls
   at the 0.80 line (docs/T28_RESULT.md); below it the tools that write ask y/N, program runs and reads run with a
@@ -124,7 +129,9 @@ on wasmi. What changed: [CHANGELOG.md](../CHANGELOG.md).
   then switches to the WASI programs; "use sqlite3 to ..." in the request helps.
 - The 2B edition calls tools less often and can answer from its own guesses ("The CPU has 4 cores" on an 8-core
   guest, without a tool call).
-- Snapshot pool: every turn and every `/clear` conversation keeps a point (about 50 to 60 MiB each on the 4B). When
+- Snapshot pool: every turn and every `/clear` conversation keeps a point (about 50 to 60 MiB each on the 4B). Since
+  0.2.0 the 4B in 8G has a 512 MiB pool (was 1024 MiB; the Wasmtime code region takes 192 MiB): it was full after
+  7 points in a test session. When
   the pool is full the oldest unnamed conversations are dropped; `/save NAME` keeps a point.
 - kibi needs a terminal that answers the cursor-position query (a real terminal emulator over `nc` or the
   QEMU serial on stdio) and saves only into an existing directory.
@@ -182,6 +189,24 @@ last kernel changes after them (the `/help` text, the snapshot pool fix) were ch
 | 20 | Serial console typed into during boot | **pass** after a fix | input before the kernel's UART init failed its loopback self-test and left no serial console (4 of 4 boots of the 4B with the test driver); the init now retries |
 | 21 | Documented QEMU command (serial) | **pass** | the "How to run" command boots the 4B ISO to the prompt with a fresh disk |
 | 22 | User sign-off after their own runs | **open** | |
+
+## Checks for 0.2.0
+
+Run on 2026-12-10 on the Linux build box, QEMU/KVM, 8 vCPUs, one guest at a time under the VM lock, on ISOs built the
+release way from the release branch before the tag (apps, then `make xcc`, then the ISO; the release files of
+`tools/release.sh 0.2.0` are built after the commit that records these results).
+
+| # | Check | Result | Evidence |
+|---|---|---|---|
+| 1 | Boot, 2B BIOS and UEFI, 4B BIOS, fresh disk | **pass** | 2B: `SELFTEST PASS` (the systemist golden); 4B: `SELFTEST n/a`; banner and `/proc/version` say `0.2.0 beta`; `wt: Wasmtime 44.0.3 AOT, 12 pinned .cwasm` |
+| 2 | `/prefill 32` state hash | **pass** | base 2B `0xe859887b6c814ea3` (main's value since T187); systemist 2B `0xbbfb93f667d2d06b`; 4B `0xb329168fd5265103` |
+| 3 | `/man check`, the new sections | **pass** | 93/93 rows byte-identical (8.6 s); `/man network`, `/man events`, `/man compile C` find Network, Kernel events, Compiling C |
+| 4 | Programs on Wasmtime, the DEMOS C block, rztest | **pass** | cc 54 ms, `hello from C`; lua, sqlite3, python3 3.15.2, jq from `.cwasm`; `rztest: PASS 24/24` |
+| 5 | Network (QEMU user networking) | **pass** | DHCP 10.0.2.15, `!host example.com`, `!curl https://example.com` |
+| 6 | 4B long session and hibernation, 2 GiB disk | **pass** | 10 agent turns, 6 programs: snapshot pool 512 MiB full after 7 points; poweroff saved 7 points, 106 MiB; disk 1806 -> 1590 MiB free |
+| 7 | Upgrade from the 0.1.3 disk | **pass** | 0.1.3 2B: `/remember colour teal`, a note, `!set temperature 0.4`, `!poweroff`. 0.2.0 2B: `/facts` has the fact, the note reads back, `settings: 6 values loaded`, boot cache and hibernation rebuilt (key differs); programs run on wasmi (`.cwasm` missing), no cc. After copying `/bin`, `/usr`, `/var/lib/ringzero/cwasm` with mtools: lua and cc from `.cwasm`, the C block works, the fact is kept |
+| 8 | tooleval, M45 protocol (2B q8 6G, `SLOT=200`, constrain on, confidence on, fresh disk, 120 s idle), 0.1.3 and 0.2.0 ISO | **pass**: equal | both: spike 21/30 correct, 21 first call right, 8 args exact; in-OS 30/32 correct, 29 first call right, info 8/8; calls 46 + 34; malformed 0, schema errors 0, grammar lines not valid 0. Call-round decode 64.7 / 65.1 tok/s (0.1.3) and 61.9 / 62.2 (0.2.0) |
+| 9 | `tools/surfaces_check.sh` | **pass** | |
 
 ## Checks for 0.1.3
 

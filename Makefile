@@ -21,14 +21,14 @@ MODEL_REPO := Qwen/Qwen3.5-$(shell echo $(MODEL) | tr b B)
 ifeq ($(QUANT),q4)
 MODEL_FILE := models/qwen35-$(MODEL)-q4_0mlp-v4.asmbin
 MODEL_EXPORT := --q4 mlp,mlp_down
-EDITION    := ringzero Qwen35@$(MODEL).q4-Qwen3@0.6b (<NAME>)
+EDITION    := ringzero Qwen35@$(MODEL).q4-Qwen3@0.6b (Toolbox)
 else ifeq ($(QUANT),q4all)
 MODEL_FILE := models/qwen35-$(MODEL)-q4_0-v4.asmbin
 MODEL_EXPORT := --q4 all
-EDITION    := ringzero Qwen35@$(MODEL).q4all-Qwen3@0.6b (<NAME>)
+EDITION    := ringzero Qwen35@$(MODEL).q4all-Qwen3@0.6b (Toolbox)
 else ifeq ($(QUANT),q8)
 MODEL_FILE := models/qwen35-$(MODEL)-q8_0-v3.asmbin
-EDITION    := ringzero Qwen35@$(MODEL)-Qwen3@0.6b (<NAME>)
+EDITION    := ringzero Qwen35@$(MODEL)-Qwen3@0.6b (Toolbox)
 else
 $(error QUANT must be q8, q4 or q4all)
 endif
@@ -56,7 +56,7 @@ OVMF_VARS  ?= /usr/share/edk2/ovmf/OVMF_VARS.fd
 QEMU_DISPLAY ?= none
 # FAT32 data disk (virtio-blk, mounted at / in the guest): `make disk` creates it once and never overwrites it
 DISK       ?= build/disk.img
-DISK_MB    ?= 512
+DISK_MB    ?= 2048
 # run-local's own disk, so it can run next to run-remote (QEMU's image lock refuses two writers on one file)
 LOCAL_DISK ?= build/disk-local.img
 DRIVE   = -drive file=$(1),if=none,id=disk0,format=raw -device virtio-blk-pci,drive=disk0

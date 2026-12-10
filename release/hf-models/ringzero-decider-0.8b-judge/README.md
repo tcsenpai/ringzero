@@ -14,7 +14,7 @@ tags:
 
 # ringzero decider-0.8b goal judge
 
-The end-of-turn goal judge of [ringzero](https://github.com/tcsenpai/ringzero) 0.1.2 and 0.1.3, an experimental x86-64
+The end-of-turn goal judge of [ringzero](https://github.com/tcsenpai/ringzero) 0.1.2, 0.1.3 and 0.2.0, an experimental x86-64
 operating system whose language model runs in ring 0. It is a LoRA fine-tune of
 [Mapika/decider-0.8b](https://huggingface.co/Mapika/decider-0.8b) that reads one agent turn (the user's request, the
 tool calls that ran with their results, any y/N exchange; not the final answer) and picks one of five options: done,

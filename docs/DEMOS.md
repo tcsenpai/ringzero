@@ -144,7 +144,8 @@ shows twice (ours and its echo); Ctrl-D does not end it.
 
 ## C (XCC, `make xcc`)
 
-`make xcc` adds the compiler `/bin/cc.wasm`, its headers in `/usr/include` and its libc in `/usr/lib`. One file per
+`make xcc` adds the compiler `/bin/cc.wasm`, its headers in `/usr/include` and its libc in `/usr/lib` (the release
+data disk has it since 0.2.0). One file per
 run, absolute paths:
 
 ```

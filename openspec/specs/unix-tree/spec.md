@@ -19,8 +19,8 @@ The system SHALL serve a virtual read-only /sys with class/block/vda/{size (512-
 Source: kernel/src/sysfs.rs nodes, entry, list, read; kernel/src/procfs.rs pci_scan; kernel/src/blk.rs location, size; kernel/src/smp.rs
 
 #### Scenario: Disk size
-- **WHEN** the disk is 512 MiB and the user types `!cat /sys/class/block/vda/size`
-- **THEN** the shell prints 1048576
+- **WHEN** the disk is 2048 MiB and the user types `!cat /sys/class/block/vda/size`
+- **THEN** the shell prints 4194304
 
 #### Scenario: Inference cores
 - **WHEN** the user types `!set cores 4` and then `!cat /sys/devices/system/cpu/inference`

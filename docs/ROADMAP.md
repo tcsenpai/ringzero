@@ -85,7 +85,7 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-10.
 │       │       └── ✓ 🟠 WASM speed stage 0: baseline benchmark, wasmi config, XCC libc allocator + preprocessor [E1]
 │       │           └── ✓ 🟠 WASM speed stage 1: Wasmtime no_std with host-precompiled .cwasm for shipped /bin apps (incl. cc.wasm), wasmi kept for on-OS builds [E1]
 │       │               └── ✓ 🟠 Docs pass after WASM stage 1: everything updated (README, INFO, MANUAL + vectors, site, specs, CHANGELOG, skills) [E1]
-│       │                   └── ○ 🟠 Release 0.2.0 (apps-themed name): prepare and ship when WASM stage 1 is fully in [E1]
+│       │                   └── ✓ 🟠 Release 0.2.0 (apps-themed name): prepare and ship when WASM stage 1 is fully in [E1]
 │       └── T187: Systemist knows XCC: compile/run routines as agent tools, training records, manual (circular)
 ✓ 🟠 Release 0.1.3 Think Twice [E1]
 ✓ 🟠 Kernel page fault on binary tool output + unfinished write_file (found by T99) [E1]

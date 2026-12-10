@@ -89,13 +89,13 @@ ringzero[main]> count the lines of /demo/stats.py with wc
 
 ## Try it
 
-Prebuilt images of the latest beta (0.1.3, both editions, and the data disk) and how to run them:
+Prebuilt images of the latest beta (0.2.0, both editions, and the data disk) and how to run them:
 [docs/BETA.md](docs/BETA.md). To build it yourself you need a Linux machine with KVM and about 16 GB of RAM. The full list of build tools is in
 [INFO.md](INFO.md#build-and-run).
 
 ```sh
 make model MODEL=4b QUANT=q4     # download and convert Qwen3.5-4B + the embedder
-make disk                        # a 512 MiB data disk for your files and memory
+make disk                        # a 2 GiB data disk for your files and memory
 make wasm-apps                   # python3, sqlite3, jq, lua, ... onto the disk, precompiled for Wasmtime
 make iso MODEL=4b QUANT=q4       # build the bootable image (after the apps: it pins their hashes)
 make run-local MODEL=4b QUANT=q4 # boot it in a QEMU window
@@ -126,7 +126,7 @@ Pick one at build time with `MODEL` and `QUANT`. All of them run on the same eng
 | `MODEL=4b QUANT=q8` | best quality | 8 GB | about 14 |
 | `MODEL=2b` (default) | fastest, smaller machines | 6 GB | about 34 |
 
-The release images (0.1.3) ship our own tool-call fine-tunes of Qwen3.5, the "systemist" models, in the two
+The release images (0.2.0, the same models as 0.1.3) ship our own tool-call fine-tunes of Qwen3.5, the "systemist" models, in the two
 editions, plus a goal judge that is off by default (`!set judge on`). On a sealed test of 722 requests they get the
 turn right far more often than the stock weights:
 
