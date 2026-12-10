@@ -266,6 +266,11 @@ pub fn heap_used() -> usize {
     HEAP.lock().used()
 }
 
+/// Arena bytes not yet taken.
+pub fn free() -> u64 {
+    ARENA_END.load(Relaxed).saturating_sub(ARENA_CUR.load(Relaxed))
+}
+
 pub fn used() -> u64 {
     ARENA_CUR.load(Relaxed) - ARENA_BASE.load(Relaxed)
 }

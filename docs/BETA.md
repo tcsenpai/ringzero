@@ -50,7 +50,7 @@ Measured on the Linux build box (Ryzen AI 9 HX 370, QEMU 10.2 with KVM, 8 vCPUs)
 
 | | 4B q4 | 2B q8 |
 |---|---|---|
-| guest RAM, default (`make run-*`) | 8G: 1024 MiB snapshot pool | 6G: 1024 MiB pool |
+| guest RAM, default (`make run-*`) | 8G: 899 MiB snapshot pool | 6G: 1024 MiB pool |
 | smallest guest RAM that works (1G steps) | **7G**: boots, `cpuinfo` call, python3 ok; the snapshot pool drops to 128 MiB (about 2 undo points) | **4G**: boots, `ls` call, python3 ok; pool 256 MiB |
 | one step below | 6G: `model_init failed (-4)` at boot, no prompt | 3G: `model_init failed (-4)` |
 | QEMU process size on the host (RSS, after the test) | 5.9 GB at 7G, 6.8 GB at 8G | 4.0 GB at 4G, 4.8 GB at 5G |
@@ -130,9 +130,8 @@ events are off by default. What changed: [CHANGELOG.md](../CHANGELOG.md).
 - The 2B edition calls tools less often and can answer from its own guesses ("The CPU has 4 cores" on an 8-core
   guest, without a tool call).
 - Snapshot pool: every turn and every `/clear` conversation keeps a point (about 50 to 60 MiB each on the 4B). Since
-  0.2.0 the 4B in 8G has a 512 MiB pool (was 1024 MiB; the Wasmtime code region takes 192 MiB): it was full after
-  7 points in a test session. When
-  the pool is full the oldest unnamed conversations are dropped; `/save NAME` keeps a point.
+  0.2.0 the 4B in 8G has an 899 MiB pool (was 1024 MiB; the Wasmtime code region takes 192 MiB): about 16 points.
+  When the pool is full the oldest unnamed conversations are dropped; `/save NAME` keeps a point.
 - kibi needs a terminal that answers the cursor-position query (a real terminal emulator over `nc` or the
   QEMU serial on stdio) and saves only into an existing directory.
 - `make run-remote` listens on all interfaces with a fixed VNC password (`ringzero`) and an open serial port: use it
