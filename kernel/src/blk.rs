@@ -5,6 +5,7 @@
 // one-sector cache, write-through.
 use crate::klog;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use fatfs::{IoBase, IoError, Read, Seek, SeekFrom, Write};
 use virtio_drivers::device::blk::VirtIOBlk;
 use virtio_drivers::transport::pci::bus::{Command, ConfigurationAccess, DeviceFunction, PciRoot};
@@ -346,8 +347,34 @@ impl Write for Disk {
         dev().write(data)
     }
     fn flush(&mut self) -> Result<(), DiskErr> {
+        if DEFER.load(Relaxed) {
+            DIRTY.store(true, Relaxed);
+            return Ok(());
+        }
         dev().flush()
     }
+}
+
+// T190 (user decision): during a WASI run, fatfs's flush after each write (directory entry, then the device cache)
+// keeps the directory entry write but skips the cache flush, a host fsync on QEMU; wasi.rs flushes at fd_close,
+// fd_sync, fd_datasync and the end of the run. The data is on the device at once (write-through); only a power cut
+// before one of those points can lose it.
+static DEFER: AtomicBool = AtomicBool::new(false);
+static DIRTY: AtomicBool = AtomicBool::new(false);
+
+pub fn defer_flush(on: bool) {
+    DEFER.store(on, Relaxed);
+}
+
+/// The device cache flush skipped since the last one, if any.
+pub fn flush_deferred() -> Result<(), DiskErr> {
+    if DIRTY.swap(false, Relaxed) { flush_now() } else { Ok(()) }
+}
+
+/// The device cache flush now, deferred or not (fs::sync: !sync, poweroff, reboot, hibernation).
+pub fn flush_now() -> Result<(), DiskErr> {
+    DIRTY.store(false, Relaxed);
+    dev().flush()
 }
 
 impl Seek for Disk {

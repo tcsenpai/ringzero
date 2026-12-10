@@ -97,8 +97,24 @@ Source: kernel/src/mem.rs init, HEAP_BYTES; kernel/src/wasm.rs init; kernel/src/
 - **WHEN** the kernel is built without RINGZERO_HEAP_MIB
 - **THEN** the heap is 192 MiB
 
+### Requirement: Wasmtime build switch
+The kernel SHALL be built with the Cargo feature `wasmtime` unless `make` is given WASMTIME=0, SHALL embed the manifest file named by RINGZERO_CWASM (the Makefile passes CWASM_DIR/manifest.txt when it exists; none: no pinned modules) and SHALL size Wasmtime's code region from RINGZERO_CODE_MIB (default 192).
+Source: Makefile WASMTIME, kernel; kernel/build.rs main; kernel/src/wt.rs MANIFEST, CODE_MIB
+
+#### Scenario: ISO built before the apps
+- **WHEN** `make iso` runs with no build/cwasm/manifest.txt
+- **THEN** the boot log says `wt: Wasmtime 44.0.3 AOT, 0 pinned .cwasm` and every program runs on wasmi
+
+### Requirement: Precompiled apps
+`make cwasm` SHALL precompile every `$(WASM_DIR)/*.wasm`, `$(XCC_DIR)/root/bin/cc.wasm` and CWASM_EXTRA with tools/wtc into CWASM_DIR (default build/cwasm) and write CWASM_DIR/manifest.txt, one line `NAME WASM_SHA256 CWASM_SHA256` per program; `make wasm-apps` and `make xcc` SHALL run it and copy the .cwasm files to /var/lib/ringzero/cwasm on the disk.
+Source: Makefile CWASM_DIR, cwasm, CWASM_DISK; tools/cwasm.sh; tools/wtc
+
+#### Scenario: an app rebuilt
+- **WHEN** build/wasm/lua.wasm is newer than build/cwasm/lua.cwasm and `make cwasm` runs
+- **THEN** only lua.cwasm is compiled again and its manifest line carries the new hashes
+
 ### Requirement: Beta build
-`make beta` SHALL build ringzero-beta-2b-q8.iso, then ringzero-beta-4b-q4.iso, both with the goal judge JUDGE, then a fresh data disk with the apps in build/beta, and write SHA256SUMS; SOURCE_DATE_EPOCH SHALL default to the last commit time so two runs on the same tree give the same bytes.
+`make beta` SHALL build a fresh data disk with the apps in build/beta first (T190: the kernels pin its .cwasm files), then ringzero-beta-2b-q8.iso and ringzero-beta-4b-q4.iso, both with the goal judge JUDGE, and write SHA256SUMS; SOURCE_DATE_EPOCH SHALL default to the last commit time so two runs on the same tree give the same bytes.
 Source: Makefile target beta
 
 #### Scenario: Checksums
@@ -122,7 +138,7 @@ Source: Makefile VNC_PASS, target run-remote
 - **THEN** the client asks for a password and `ringzero` opens the framebuffer
 
 ### Requirement: Build variables rebuild the kernel
-kernel/build.rs SHALL declare rerun-if-env-changed for every RINGZERO_* variable the kernel reads at build time (KV, EDITION, MANVEC, CONF_ASK, ROUNDS, HEAP_MIB, WASM_MIB, UPY_HEAP_MIB), so changing one of them alone rebuilds the kernel.
+kernel/build.rs SHALL declare rerun-if-env-changed for every RINGZERO_* variable the kernel reads at build time (KV, EDITION, MANVEC, CONF_ASK, ROUNDS, HEAP_MIB, WASM_MIB, UPY_HEAP_MIB, CWASM, CODE_MIB), so changing one of them alone rebuilds the kernel.
 Source: kernel/build.rs main, upy
 
 #### Scenario: Heap changed alone

@@ -48,6 +48,14 @@ fn main() {
         println!("cargo:rerun-if-changed={p}");
     }
     std::fs::write(out.join("manvec.bin"), mv.map(|p| std::fs::read(&p).expect("RINGZERO_MANVEC file")).unwrap_or_default()).unwrap();
+    // T190: the pinned .cwasm list (tools/cwasm.sh, `make cwasm`), linked by wt.rs; empty = every program on wasmi
+    println!("cargo:rerun-if-env-changed=RINGZERO_CWASM");
+    println!("cargo:rerun-if-env-changed=RINGZERO_CODE_MIB");
+    let cw = env::var("RINGZERO_CWASM").ok().filter(|p| !p.is_empty());
+    if let Some(p) = &cw {
+        println!("cargo:rerun-if-changed={p}");
+    }
+    std::fs::write(out.join("cwasm.txt"), cw.map(|p| std::fs::read(&p).expect("RINGZERO_CWASM file")).unwrap_or_default()).unwrap();
     println!("cargo:rustc-link-arg=-T{}", manifest.join("linker.ld").display());
     println!("cargo:rerun-if-changed={}", manifest.join("linker.ld").display());
     upy(&manifest, &out);

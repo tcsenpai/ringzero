@@ -253,6 +253,8 @@ pub fn write(path: &str, data: &[u8]) -> Result<(), &'static str> {
         (Mount::Sys, r) if crate::event::is_param(r) => return crate::event::param_write(r, data),
         (Mount::Sys, crate::gs::PARAM) => return crate::gs::param_write(data),
         (Mount::Sys, crate::wasm::PARAM) => return crate::wasm::param_write(data),
+        #[cfg(feature = "wasmtime")]
+        (Mount::Sys, crate::wt::PARAM) => return crate::wt::param_write(data),
         (Mount::Sys, r) if crate::sysfs::phase_param(r).is_some() => return crate::sysfs::phase_write(crate::sysfs::phase_param(r).unwrap(), data),
         #[cfg(feature = "gpu")]
         (Mount::Sys, r) if r == crate::sysfs::GPU_ENABLE => return crate::gpu::param_write(data),
@@ -632,7 +634,7 @@ pub fn df(o: &mut impl core::fmt::Write) {
 /// that was already dirty at mount stays marked dirty (fatfs keeps the flag it found).
 pub fn sync() -> Result<(), &'static str> {
     let f = unsafe { (*core::ptr::addr_of_mut!(FS)).take() }.ok_or("no disk mounted")?;
-    let r = f.unmount().map_err(err).and_then(|_| Disk.flush().map_err(|_| "disk I/O error"));
+    let r = f.unmount().map_err(err).and_then(|_| blk::flush_now().map_err(|_| "disk I/O error"));
     match FileSystem::new(Disk, opts()) {
         Ok(f) => unsafe { FS = Some(f) },
         Err(e) => {

@@ -1,7 +1,7 @@
 # programs Specification
 
 ## Purpose
-Baseline of how ringzero runs user programs in ring 0: WASI preview1 programs on the wasmi interpreter and MicroPython snippets, from the shell and from the agent's tools, with their budgets, limits, output caps and file access rules.
+Baseline of how ringzero runs user programs in ring 0: WASI preview1 programs on Wasmtime (pinned precompiled apps) or the wasmi interpreter, and MicroPython snippets, from the shell and from the agent's tools, with their budgets, limits, output caps and file access rules.
 
 ## Requirements
 
@@ -15,7 +15,7 @@ Source: kernel/src/shell.rs CMDS, run; kernel/src/wasm.rs shell_cmd
 
 #### Scenario: status line after a run
 - **WHEN** `!wasm /bin/rztest.wasm` finishes
-- **THEN** the console shows a final line starting with `[wasm] ` that holds the outcome, the time in ms, the budget, the fuel in M, the memory in KiB, the cap in MiB and the kernel heap peak in MiB
+- **THEN** the console shows a final line starting with `[wasm] ` that holds the outcome, the time in ms, the budget, the fuel in M (wasmi) or `wasmtime`, the memory in KiB, the cap in MiB and the kernel heap peak in MiB
 
 ### Requirement: Program name resolution
 The system SHALL resolve a program word that has no `/` as `/bin/NAME`, then `/bin/NAME.wasm`, and otherwise as `/bin/coreutils.wasm` with argv[0] set to NAME (the multicall coreutils tool). A word that contains `/` is used as a path, outside /bin without a fallback. argv[0] is the base name without `.wasm`.
@@ -41,8 +41,36 @@ Source: kernel/src/wasm.rs program, split, tok_cut, selftest; kernel/src/main.rs
 - **WHEN** the command is `a 'b`
 - **THEN** the run is refused with `unterminated quote`
 
+### Requirement: WASI engine choice and pinned .cwasm
+The system SHALL run a WASI program on Wasmtime when `wasm_engine` (/sys/module/ringzero/parameters) is `wasmtime` and its .wasm's SHA-256 is in the kernel's manifest, loading /var/lib/ringzero/cwasm/NAME.cwasm only if its SHA-256 is the pinned one; every other run SHALL use wasmi. Both engines SHALL share the WASI host functions and limits.
+Source: kernel/src/wasm.rs run, engine; kernel/src/wt.rs module_for, exec, param_read, param_write; kernel/src/wasi.rs link_wasi
+
+#### Scenario: a shipped app
+- **WHEN** the user types `!run lua -v` on a disk made by `make wasm-apps` and an ISO built after it
+- **THEN** the log shows `wt: /var/lib/ringzero/cwasm/lua.cwasm loaded for /bin/lua.wasm` and the status line ends in `wasmtime`
+
+#### Scenario: a tampered .cwasm
+- **WHEN** a byte of /var/lib/ringzero/cwasm/lua.cwasm is changed and the user types `!run lua -v`
+- **THEN** the load is refused in the log and Lua runs on wasmi (`N M fuel` in the status line)
+
+#### Scenario: a program built on ringzero
+- **WHEN** the user runs a program that `cc` made
+- **THEN** it runs on wasmi
+
+#### Scenario: a bad engine value
+- **WHEN** the user writes `fast` to /sys/module/ringzero/parameters/wasm_engine
+- **THEN** the write fails with `invalid argument` and the engine choice is unchanged
+
+### Requirement: WASI file writes and the disk flush
+The system SHALL write a WASI program's file data to the device at each write but SHALL flush the device cache only at fd_close, fd_sync, fd_datasync, the end of the run, and fs sync (`!sync`, poweroff, reboot, hibernation).
+Source: kernel/src/wasi.rs link_wasi; kernel/src/blk.rs defer_flush, flush_deferred, flush_now; kernel/src/wasm.rs run; kernel/src/fs.rs sync
+
+#### Scenario: written and closed
+- **WHEN** a program writes a file in 5000 small writes and closes it
+- **THEN** the file reads back the same in the same boot and after a reboot
+
 ### Requirement: WASI time budget in fuel slices
-The system SHALL give a shell or agent WASI run the seconds in /sys/module/ringzero/parameters/wasm_timeout (default 60, 1 to 86400), SHALL check the deadline between fuel slices of 10,000,000, and SHALL stop a run past it with `stopped: time budget exceeded` (the agent's result adds the budget and the file).
+The system SHALL give a shell or agent WASI run the seconds in /sys/module/ringzero/parameters/wasm_timeout (default 60, 1 to 86400), SHALL check it every 10 M fuel (wasmi) or 10 ms (Wasmtime), and SHALL stop a run past it with `stopped: time budget exceeded` (the agent's result adds the budget and the file).
 Source: kernel/src/wasm.rs SHELL_S, PARAM, param_read, param_write, budget, shell_cmd, tool, SLICE, out, stop, run, status; kernel/src/sysfs.rs nodes, read; kernel/src/fs.rs write
 
 #### Scenario: runaway loop from the agent
@@ -154,7 +182,7 @@ Source: kernel/src/wasm.rs TOK_CAP, tool, tok_cut
 - **THEN** the system runs `wc` with arguments `-l /a.txt`, and a repeated program name in args is dropped (kernel/src/wasm.rs:1066-1080)
 
 ### Requirement: WASI exit and trap outcome
-The system SHALL report `exit 0` when `_start` returns, `exit N` when the program calls proc_exit(N), and `trap: MSG` with wasmi's message for any other trap or host error; the interpreter state is dropped after every run and every run uses a fresh Engine and Store.
+The system SHALL report `exit 0` when `_start` returns, `exit N` when the program calls proc_exit(N), and `trap: MSG` with the engine's message for any other trap or host error; every run uses a fresh Store (wasmi: a fresh Engine too; Wasmtime keeps one Engine and caches loaded modules in its code region).
 Source: kernel/src/wasm.rs Run, status, run, link
 
 #### Scenario: proc_exit

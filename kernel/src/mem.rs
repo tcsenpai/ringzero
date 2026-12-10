@@ -13,20 +13,39 @@ static HHDM: AtomicU64 = AtomicU64::new(0);
 
 const MB2: u64 = 2 << 20;
 const ADDR: u64 = 0x000F_FFFF_FFFF_F000;
-// page-table pages, taken from the start of the arena region (phys)
+// page-table pages, taken from the start of the arena region (phys). T190: 1 MiB (256 tables): the stack guards
+// split a few 2 MiB pages, Wasmtime's code region (code_region_init) is split once at boot, 1 table per 2 MiB
+const PT_POOL: u64 = 1 << 20;
 static PT_NEXT: AtomicU64 = AtomicU64::new(0);
 static PT_END: AtomicU64 = AtomicU64::new(0);
+/// T190: bit 63 (no-execute) on the data mappings once EFER.NXE is on (Limine sets it on every CPU when the CPU has
+/// NX): the arena (kernel heap, buffers, stacks) and the model modules hold data only
+static NX: AtomicU64 = AtomicU64::new(0);
 
 fn pt_alloc() -> u64 {
     let p = PT_NEXT.fetch_add(4096, Relaxed);
     assert!(p + 4096 <= PT_END.load(Relaxed), "page-table pool exhausted");
+    PT_USED.fetch_add(1, Relaxed);
     unsafe { core::ptr::write_bytes((HHDM.load(Relaxed) + p) as *mut u8, 0, 4096) };
     p
 }
 
-/// Identity-map [phys, phys+len) (rounded out to 2 MiB) in the lower half, writable, write-back.
+static PT_USED: AtomicU64 = AtomicU64::new(0);
+
+/// (page tables used, pool size in tables)
+pub fn pt_usage() -> (u64, u64) {
+    (PT_USED.load(Relaxed), PT_POOL / 4096)
+}
+
+/// Identity-map [phys, phys+len) (rounded out to 2 MiB) in the lower half, writable, write-back, not executable.
 pub fn map_low(phys: u64, len: u64) {
-    map(phys, len, 0x83); // present | writable | 2 MiB
+    map(phys, len, 0x83 | NX.load(Relaxed)); // present | writable | 2 MiB (| NX)
+}
+
+/// T190: true if the data mappings carry NX (EFER.NXE was on at boot).
+#[cfg(feature = "wasmtime")]
+pub fn nx() -> bool {
+    NX.load(Relaxed) != 0
 }
 
 /// Device MMIO (PCI BARs): identity map like map_low, uncached (PCD | PWT). BSP only, after the APs run:
@@ -82,9 +101,14 @@ pub fn in_arena(a: u64, len: u64) -> bool {
 /// T112: the region's last fault::AREA bytes (rounded down to 2 MiB) stay out of the arena: the fault dump's RAM copy.
 pub fn init(hhdm: u64, phys: u64, len: u64) {
     HHDM.store(hhdm, Relaxed);
+    let efer_lo: u32;
+    unsafe { asm!("rdmsr", in("ecx") 0xC000_0080u32, out("eax") efer_lo, out("edx") _, options(nomem, nostack)) };
+    if efer_lo >> 11 & 1 == 1 {
+        NX.store(1 << 63, Relaxed);
+    }
     PT_NEXT.store(phys, Relaxed);
-    PT_END.store(phys + 256 * 1024, Relaxed);
-    let start = (phys + 256 * 1024 + MB2 - 1) & !(MB2 - 1);
+    PT_END.store(phys + PT_POOL, Relaxed);
+    let start = (phys + PT_POOL + MB2 - 1) & !(MB2 - 1);
     let end = (phys + len - crate::fault::AREA) & !(MB2 - 1);
     crate::fault::set_area(hhdm + end);
     map_low(start, end - start);
@@ -167,6 +191,18 @@ fn slot_take(size: usize, align: usize) -> Option<*mut u8> {
         SLOT_ARMED.store(false, Relaxed);
         SLOT.load(Relaxed) as *mut u8
     })
+}
+
+/// T190: the whole slot for Wasmtime's linear memory (wt.rs SlotMemory), None while it is in use.
+#[cfg(feature = "wasmtime")]
+pub fn slot_claim() -> Option<(*mut u8, usize)> {
+    let (s, n) = (SLOT.load(Relaxed), SLOT_LEN.load(Relaxed) as usize);
+    (s != 0 && SLOT_BUSY.compare_exchange(false, true, Relaxed, Relaxed).is_ok()).then_some((s as *mut u8, n))
+}
+
+#[cfg(feature = "wasmtime")]
+pub fn slot_release() {
+    SLOT_BUSY.store(false, Relaxed);
 }
 
 struct Alloc;
@@ -269,6 +305,68 @@ static SPLIT: spin::Mutex<()> = spin::Mutex::new(());
 /// other address maps as before and only the stack's owner touches the guard.
 pub fn unmap_page(va: u64) -> bool {
     let _l = SPLIT.lock();
+    let Some(e) = leaf_4k(va) else { return false };
+    unsafe {
+        e.write_volatile(e.read_volatile() & !1);
+        asm!("invlpg [{}]", in(reg) va, options(nostack));
+    }
+    true
+}
+
+// T190: Wasmtime's code region. One block of the arena, every page split to 4 KiB once at boot, so publishing code
+// never splits a page again (the spike split heap pages and never merged them: the 64-table pool ran out). The
+// region is read-write and NX like the rest of the arena; wt.rs reads a .cwasm into it and protect() makes the
+// pages of its .text read-only and executable (W^X), then writable and NX again when the module goes.
+#[cfg(feature = "wasmtime")]
+static CODE: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "wasmtime")]
+static CODE_LEN: AtomicU64 = AtomicU64::new(0);
+
+/// Boot (before the snapshot pool takes the arena): `len` bytes, 4 KiB aligned, pre-split. None if the arena is full.
+#[cfg(feature = "wasmtime")]
+pub fn code_region_init(len: u64) -> Option<(*mut u8, u64)> {
+    let raw = sys_mmap_anon(len + 4096);
+    if (raw as i64) <= 0 {
+        return None;
+    }
+    let base = (raw as u64 + 4095) & !4095;
+    let _l = SPLIT.lock();
+    let mut a = base;
+    while a < base + len {
+        leaf_4k(a)?;
+        a += 4096;
+    }
+    CODE.store(base, Relaxed);
+    CODE_LEN.store(len, Relaxed);
+    Some((base as *mut u8, len))
+}
+
+/// T190: W^X for Wasmtime's code (wt.rs): the 4 KiB pages of [va, va+len) read-only and executable (exec), or
+/// writable and NX again (!exec). Only inside the code region (false elsewhere). BSP only: other CPUs may keep a
+/// stale TLB entry, harmless since they never write or run wasm code.
+#[cfg(feature = "wasmtime")]
+pub fn protect(va: u64, len: u64, exec: bool) -> bool {
+    let (base, n) = (CODE.load(Relaxed), CODE_LEN.load(Relaxed));
+    if base == 0 || va < base || va + len > base + n {
+        return false;
+    }
+    let _l = SPLIT.lock();
+    let mut a = va & !0xfff;
+    while a < va + len {
+        let Some(e) = leaf_4k(a) else { return false };
+        unsafe {
+            let v = e.read_volatile();
+            e.write_volatile(if exec { v & !(2 | 1 << 63) } else { v | 2 | NX.load(Relaxed) });
+            asm!("invlpg [{}]", in(reg) a, options(nostack));
+        }
+        a += 4096;
+    }
+    true
+}
+
+/// The 4 KiB page-table entry that maps `va`, splitting a 1 GiB or 2 MiB page around it into a table of the same
+/// mappings one level down; None if `va` is not mapped. Caller holds SPLIT.
+fn leaf_4k(va: u64) -> Option<*mut u64> {
     let hhdm = HHDM.load(Relaxed);
     let mut t: u64;
     unsafe { asm!("mov {}, cr3", out(reg) t, options(nomem, nostack)) };
@@ -277,14 +375,10 @@ pub fn unmap_page(va: u64) -> bool {
         let e = (hhdm + t + ((va >> shift) & 511) * 8) as *mut u64;
         let v = unsafe { e.read_volatile() };
         if v & 1 == 0 {
-            return false;
+            return None;
         }
         if shift == 12 {
-            unsafe {
-                e.write_volatile(v & !1);
-                asm!("invlpg [{}]", in(reg) va, options(nostack));
-            }
-            return true;
+            return Some(e);
         }
         if shift < 39 && v & 0x80 != 0 {
             // large page: same flags on 512 smaller ones (PAT moves from bit 12 to bit 7 on a 4 KiB entry)
@@ -301,7 +395,7 @@ pub fn unmap_page(va: u64) -> bool {
         }
         t = v & ADDR;
     }
-    false
+    None
 }
 
 /// Size of the page that maps `va` (4096, 2 MiB or 1 GiB), 0 if unmapped. Walks CR3 through the HHDM.

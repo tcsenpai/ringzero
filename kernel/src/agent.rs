@@ -690,7 +690,7 @@ fn fs_tool<const N: usize>(c: &Call, o: &mut SBuf<N>, fx: &mut SBuf<160>) -> Res
 /// context in it (a file read or listed, a recall hit, a file recalled into the memory slot, a program's output);
 /// then write_file over an existing file and remember ask y/N, once per turn (rm and forget ask anyway, and their
 /// answer counts). In any turn, write_file over a non-empty file not read in it asks too. A yes allows the rest of
-/// the turn, including the change y/N of the programs the agent runs (wasm::TURN_YES).
+/// the turn, including the change y/N of the programs the agent runs (wasi::TURN_YES).
 struct Turn {
     /// what made the turn tainted, as "the agent ..." goes on: "read /notes/a.txt"
     taint: Option<alloc::string::String>,
@@ -894,7 +894,7 @@ pub fn ask(q: &str) {
     slot.lines().skip(1).for_each(|l| println!("{}[memory] {}{}", crate::console::sgr(crate::console::DIM), l, crate::console::sgr(crate::console::RESET)));
     crate::agentd::on_user(q);
     let mut turn = Turn { taint: crate::event::taint().or(slot_file(&slot).map(|p| alloc::format!("was shown {} from memory", p))), read: alloc::vec::Vec::new(), gate: None };
-    unsafe { crate::wasm::TURN_YES = false };
+    unsafe { crate::wasi::TURN_YES = false };
     let mut data = alloc::vec::Vec::new(); // T131: byte ranges of t that are data, not template
     t.push(b"<|im_start|>user\n");
     put_data(t, &mut data, &slot);
@@ -1061,8 +1061,8 @@ pub fn ask(q: &str) {
                             }
                         }
                         if turn.gate == Some(true) {
-                            unsafe { crate::wasm::TURN_YES = true };
-                        } else if unsafe { crate::wasm::TURN_YES } {
+                            unsafe { crate::wasi::TURN_YES = true };
+                        } else if unsafe { crate::wasi::TURN_YES } {
                             turn.gate = Some(true); // a program's change y/N was answered yes
                         }
                     }

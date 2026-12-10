@@ -399,15 +399,44 @@ pub fn start(mp: &MpResponse) -> u64 {
     online + 1
 }
 
-/// BSP idle: sleep until the next interrupt or ~1 ms (TSC deadline), else just pause.
+/// BSP idle: sleep until the next interrupt or ~1 ms (TSC deadline), else just pause. T190: interrupts stay as they
+/// were (on while Wasmtime runs, for its timer tick).
 pub fn idle_wait() {
     crate::net::tick();
     if DEADLINE.load(Relaxed) {
         unsafe {
             wrmsr(0x6E0, rdtsc() + us_to_tsc(1000));
-            asm!("sti; hlt; cli", options(nomem, nostack));
+            if irq_on() {
+                asm!("hlt", options(nomem, nostack));
+            } else {
+                asm!("sti; hlt; cli", options(nomem, nostack));
+            }
         }
     } else {
         core::hint::spin_loop();
     }
+}
+
+/// T190: RFLAGS.IF on this CPU.
+pub fn irq_on() -> bool {
+    let f: u64;
+    unsafe { asm!("pushfq; pop {}", out(reg) f, options(nomem, preserves_flags)) };
+    f & 0x200 != 0
+}
+
+/// T190: true if the BSP has the TSC-deadline timer (x2APIC): Wasmtime's epoch tick needs it.
+#[cfg(feature = "wasmtime")]
+pub fn has_deadline_timer() -> bool {
+    DEADLINE.load(Relaxed)
+}
+
+/// T190: the BSP's TSC-deadline timer fires in `us` microseconds (vector idt::TIMER_VECTOR), and its EOI.
+#[cfg(feature = "wasmtime")]
+pub fn timer_in(us: u64) {
+    unsafe { wrmsr(0x6E0, rdtsc() + us_to_tsc(us)) };
+}
+
+#[cfg(feature = "wasmtime")]
+pub fn eoi() {
+    unsafe { wrmsr(0x80B, 0) };
 }
