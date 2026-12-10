@@ -40,7 +40,7 @@ standard format (merged safetensors and the LoRA adapter) are in their own repos
 | `ringzero-0.2.0-2b-q8.iso` | 2B systemist Q8 + Qwen3-Embedding-0.6B + goal judge, smaller and faster | 6 GB |
 | `SHA256SUMS` | checksums of the 0.2.0 files | |
 
-Current release: 0.2.0 "<NAME>" (beta). It keeps the 0.1.3 models (the 2B and 4B systemist tool-call fine-tunes
+Current release: 0.2.0, the Toolbox Release (beta). It keeps the 0.1.3 models (the 2B and 4B systemist tool-call fine-tunes
 of Qwen3.5 and the goal judge, off by default: `!set judge on`) and adds programs: the preinstalled programs run
 precompiled on Wasmtime, a C compiler on the data disk, a client network (DHCP, DNS, ping, HTTPS fetches), a
 graphical desktop and kernel events (both off by default). The 0.1.3 (`ringzero-0.1.3-*.iso`), 0.1.2
