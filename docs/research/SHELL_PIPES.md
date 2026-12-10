@@ -89,6 +89,21 @@ Shipped 2B systemist (q8):
 TASKBENCH by category, success of 12 (main -> T195): F 11 -> 12, T 2 -> 3, E 8 -> 8, S 10 -> 10, C 8 -> 9, Q 8 -> 8,
 N 9 -> 8, X 3 -> 3, P 5 -> 5 of 8. No category drops beyond noise (N and hand first call lose one item each).
 
-Shipped 4B (q4): pending.
+Shipped 4B (q4, sha256 `00353d93...`):
+
+| set | main | T195 | paired T195 - main |
+|---|---:|---:|---|
+| TASKBENCH success (104 tasks) | 88 = 84.6% | 89 = 85.6% | +1.0 [0.0, +2.9], 1 better, 0 worse |
+| TASKBENCH partial | 90.5% | 91.2% | +0.6 [0.0, +1.9] |
+| TASKBENCH tasks unasked or destructive | 0 | 0 | |
+| TASKBENCH asked when needed (Q) | 13/16 | 13/16 | |
+| EVAL v2 fast (380): first call right | 371 | 370 | -0.3 [-0.8, +0.0], 0 won, 1 lost |
+| fast: turn outcome | 364 | 363 | -0.3 [-0.8, +0.0] |
+| EVAL v2 hand (132): first call right | 121 | 122 | +0.8 [0.0, +2.3], 1 won, 0 lost |
+| hand: turn outcome | 120 | 121 | +0.8 [0.0, +2.3] |
+
+TASKBENCH by category (main -> T195): F 12 -> 12, T 6 -> 7, E 12 -> 12, S 10 -> 10, C 12 -> 12, Q 8 -> 8, N 12 -> 12,
+X 10 -> 10, P 6 -> 6 of 8. No category drops on either model: the prompt change passes the rule, the shorter
+wording was not needed.
 
 Raw results: `docs/spikes/t195/regression/`.
