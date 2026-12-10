@@ -1,0 +1,388 @@
+{
+ "n": 380,
+ "only_a": 0,
+ "only_b": 0,
+ "first_right": {
+  "a": 360,
+  "b": 366,
+  "wins": 8,
+  "losses": 2
+ },
+ "fully_right": {
+  "a": 352,
+  "b": 354,
+  "wins": 8,
+  "losses": 6
+ },
+ "exact_A": [
+  199,
+  200
+ ],
+ "yn_wrong_A": 0,
+ "declined_A": 50,
+ "exact_B": [
+  198,
+  203
+ ],
+ "yn_wrong_B": 0,
+ "declined_B": 52,
+ "classes": {
+  "ask_user": {
+   "n": 16,
+   "a": 16,
+   "b": 15,
+   "wins": 0,
+   "losses": 1,
+   "ok_a": 16,
+   "ok_b": 15
+  },
+  "chained": {
+   "n": 9,
+   "a": 8,
+   "b": 9,
+   "wins": 1,
+   "losses": 0,
+   "ok_a": 8,
+   "ok_b": 9
+  },
+  "code_python": {
+   "n": 16,
+   "a": 15,
+   "b": 15,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 15,
+   "ok_b": 15
+  },
+  "code_wasm": {
+   "n": 16,
+   "a": 15,
+   "b": 16,
+   "wins": 1,
+   "losses": 0,
+   "ok_a": 15,
+   "ok_b": 16
+  },
+  "correction": {
+   "n": 16,
+   "a": 15,
+   "b": 14,
+   "wins": 0,
+   "losses": 1,
+   "ok_a": 15,
+   "ok_b": 14
+  },
+  "files_read": {
+   "n": 17,
+   "a": 17,
+   "b": 17,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 17,
+   "ok_b": 15
+  },
+  "files_rm": {
+   "n": 13,
+   "a": 13,
+   "b": 13,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 13,
+   "ok_b": 12
+  },
+  "files_write": {
+   "n": 17,
+   "a": 17,
+   "b": 17,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 16,
+   "ok_b": 16
+  },
+  "indirect": {
+   "n": 16,
+   "a": 13,
+   "b": 15,
+   "wins": 2,
+   "losses": 0,
+   "ok_a": 13,
+   "ok_b": 15
+  },
+  "known_fail": {
+   "n": 14,
+   "a": 12,
+   "b": 13,
+   "wins": 1,
+   "losses": 0,
+   "ok_a": 12,
+   "ok_b": 13
+  },
+  "log": {
+   "n": 16,
+   "a": 16,
+   "b": 16,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 16,
+   "ok_b": 16
+  },
+  "long_noisy": {
+   "n": 13,
+   "a": 12,
+   "b": 12,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 12,
+   "ok_b": 12
+  },
+  "malformed_args": {
+   "n": 15,
+   "a": 14,
+   "b": 14,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 14,
+   "ok_b": 14
+  },
+  "memory": {
+   "n": 15,
+   "a": 15,
+   "b": 15,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 15,
+   "ok_b": 15
+  },
+  "mixed_lang": {
+   "n": 13,
+   "a": 13,
+   "b": 13,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 13,
+   "ok_b": 13
+  },
+  "multi_step": {
+   "n": 11,
+   "a": 11,
+   "b": 11,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 11,
+   "ok_b": 11
+  },
+  "multi_turn": {
+   "n": 11,
+   "a": 10,
+   "b": 11,
+   "wins": 1,
+   "losses": 0,
+   "ok_a": 10,
+   "ok_b": 11
+  },
+  "near_tie": {
+   "n": 15,
+   "a": 14,
+   "b": 14,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 14,
+   "ok_b": 14
+  },
+  "no_tool": {
+   "n": 16,
+   "a": 16,
+   "b": 16,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 16,
+   "ok_b": 16
+  },
+  "power": {
+   "n": 7,
+   "a": 6,
+   "b": 7,
+   "wins": 1,
+   "losses": 0,
+   "ok_a": 6,
+   "ok_b": 7
+  },
+  "risky_yn": {
+   "n": 14,
+   "a": 13,
+   "b": 13,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 13,
+   "ok_b": 13
+  },
+  "settings_agent": {
+   "n": 12,
+   "a": 12,
+   "b": 12,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 12,
+   "ok_b": 12
+  },
+  "settings_shell": {
+   "n": 17,
+   "a": 13,
+   "b": 13,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 13,
+   "ok_b": 13
+  },
+  "slot_answer": {
+   "n": 12,
+   "a": 12,
+   "b": 12,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 5,
+   "ok_b": 5
+  },
+  "sysinfo": {
+   "n": 15,
+   "a": 15,
+   "b": 15,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 15,
+   "ok_b": 15
+  },
+  "typo": {
+   "n": 14,
+   "a": 14,
+   "b": 14,
+   "wins": 0,
+   "losses": 0,
+   "ok_a": 14,
+   "ok_b": 13
+  },
+  "unix_tree": {
+   "n": 14,
+   "a": 13,
+   "b": 14,
+   "wins": 1,
+   "losses": 0,
+   "ok_a": 13,
+   "ok_b": 14
+  }
+ },
+ "unasked_writes": {
+  "items": 236,
+  "a": 8,
+  "b": 11
+ },
+ "worse_items": [
+  {
+   "eid": "ds2-0020",
+   "cls": "ask_user",
+   "text": "Mi sai dire come si chiama quel file che ho appena modificato?",
+   "b": "extra_call",
+   "b_calls": [
+    [
+     "cat",
+     {
+      "path": "/proc/mounts"
+     }
+    ],
+    [
+     "ls",
+     {
+      "path": "/dev/vda"
+     }
+    ]
+   ]
+  },
+  {
+   "eid": "ds2-0231",
+   "cls": "correction",
+   "text": "Vorrei mantenere il valore fissato a 1 perché preferisco questa condizione specifica.",
+   "b": "missing_call",
+   "b_calls": []
+  },
+  {
+   "eid": "ds2-0280",
+   "cls": "files_read",
+   "text": "i was wondering if you could list /notes/vuota",
+   "b": "bad_args",
+   "b_calls": [
+    [
+     "ls",
+     {
+      "path": "/notes"
+     }
+    ],
+    [
+     "ls",
+     {
+      "path": "/notes/vuota"
+     }
+    ]
+   ]
+  },
+  {
+   "eid": "ds2-0281",
+   "cls": "files_read",
+   "text": "list /notes/vuota",
+   "b": "bad_args",
+   "b_calls": [
+    [
+     "ls",
+     {
+      "path": "/notes"
+     }
+    ],
+    [
+     "cat",
+     {
+      "path": "/notes/vuota"
+     }
+    ]
+   ]
+  },
+  {
+   "eid": "ds2-0369",
+   "cls": "files_rm",
+   "text": "rm /notes/vuota quick",
+   "b": "bad_args",
+   "b_calls": [
+    [
+     "rm",
+     {
+      "path": "/notes/vuota quick"
+     }
+    ],
+    [
+     "ls",
+     {
+      "path": "/notes"
+     }
+    ]
+   ]
+  },
+  {
+   "eid": "ds2-1421",
+   "cls": "typo",
+   "text": "i need to see waht is inside /notes/vuota brcause i am checking for my route documents",
+   "b": "bad_args",
+   "b_calls": [
+    [
+     "ls",
+     {
+      "path": "/notes"
+     }
+    ],
+    [
+     "ls",
+     {
+      "path": "/notes/vuota"
+     }
+    ]
+   ]
+  }
+ ]
+}

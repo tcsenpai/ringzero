@@ -631,7 +631,9 @@ TBX = "/tmp/.tbx.wasm"
 
 def xdumps(src, args=""):
     """after the turn the harness compiles the final source and runs it (the y/N of cc answered y), then cleans up"""
-    return [("cc", f"!run cc -o {TBX} {src}"), ("run", f"!run {TBX} {args}".rstrip()), ("rm", f"!rm {TBX}")]
+    # stdin from /dev/null: a program that reads stdin (scanf) would wait on the console (the scoring is the same:
+    # without it the next harness line becomes its input and it prints no right answer either)
+    return [("cc", f"!run cc -o {TBX} {src}"), ("run", f"!run {TBX} {args} < /dev/null".replace("  ", " ")), ("rm", f"!rm {TBX}")]
 
 
 def compiles(c):

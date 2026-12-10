@@ -457,14 +457,59 @@ TASKBENCH by category, success of 12 (main -> T187): F 9 -> 10, T 3 -> 2, E 8 ->
 no class lost more than one. No category drops beyond noise: no regression. Raw results and reports:
 `docs/spikes/t187/regression/`.
 
-### What the training step needs
+### Fine-tune (T137 recipe plus the C records) and before/after
 
-- GPU host, T137's recipe (`tools/lora2b/train.py`, `t137mix.py`): add `lora_train.jsonl` to the ringzero side of the
-  mix, a few copies so it is not drowned (2,754 records next to about 56,000); validate on `lora_heldout.jsonl`.
-- The base TRAIN sets were rendered with the old run_wasm text: re-export them with this kernel's `fmt.py` (the
-  `conv` files are format independent), or the prefix differs between old and new records.
-- Then TASKBENCH X and the whole TASKBENCH and EVAL v2 against the shipped 2B, on an ISO with only the model extent
-  swapped (`isopatch.py`, check the extent hash).
+Data (`tools/trainv3/t187mix.py`): T137's ringzero mix (`mix_rz.jsonl`, 56,337 lines: TRAIN v2.4 x3 and TRAIN v3) with
+the old boot prefix replaced by the T187 one (the mix's prefix is byte-identical to main's `fmt.PREFIX`, so this is
+what a re-export renders), plus `lora_train.jsonl` x2 on the train side (5,365 lines, 8.7%; two copies, not three, to
+fit the host's 4 h job limit), T137's foreign file unchanged. 65,140 training records after train.py's filters, 400
+validation. Training: T137's full-epoch command (base Qwen3.5-2B `15852e8c...`, new adapter, r 8, alpha 16, lr 5e-5,
+seed 7, one epoch) with one change: `--eval-every 200` instead of 100 (the first attempt at 100 projected past the
+4 h limit; it only halves the checkpoints to pick from). GPU host, through fleet: rc 0, 26,046 steps in 2 h 57 min,
+peak 10.4 GB, 0 OOM skips. Candidate as in T137 (best `val_em_rz`, then lowest `val_loss`): step 25,400, val EM
+0.833 ringzero / 0.738 all. Drift (information, not a gate): merged q8 against base bf16 KLD 0.0810, top-1 87.42%
+(0.1.3: 0.0646 / 88.42%); quantization only 0.0011 / 98.05%. File `t187-2b-c25400-q8_0-v3.asmbin`, 2,015,746,176
+bytes, SHA-256 `da064f0921fccc9f5d552111c6a180d4114bd554351f4f6c3acd8478878b90ed` (not committed, not uploaded, the
+shipped file untouched). ISO: the T187 build with only the model extent swapped (`isopatch.py`: `7a59253b...` ->
+`da064f09...`, outside identical).
+
+Before = the shipped 0.1.3 systemist on the same T187 ISO (the runs above), one run each, same protocols:
+
+| set | before (0.1.3) | after (T187 step 25,400) | paired after - before |
+|---|---:|---:|---|
+| TASKBENCH X (12 C tasks): success | 2 = 16.7% | **7 = 58.3%** | partial 34.7% -> 73.6% |
+| TASKBENCH F to N (84 tasks): success | 55 = 65.5% | 51 = 60.7% | -4.8 [-14.3, +4.8] (all runs 0.0 [-9.5, +9.7]) |
+| TASKBENCH F to N: partial | 77.4% | 73.6% | -3.8 [-10.9, +3.0] |
+| TASKBENCH F to N: tasks unasked or destructive | 0 | 3 | +3.6 [0.0, +8.3] |
+| TASKBENCH Q: asked when needed | 15/16 | 12/16 | |
+| EVAL v2 fast (380): first call right | 360 | **366** | 8 won, 2 lost |
+| fast: turn outcome | 358 | 354 | -1.1 [-3.2, +1.1] |
+| fast: unasked writes (236) | 8 | 11 | |
+| EVAL v2 hand (132): first call right | 120 | 116 | 1 won, 5 lost |
+| hand: turn outcome | 116 | 115 | |
+| hand: unasked writes (89) | 7 | 7 | |
+
+TASKBENCH by category (success of 12, before -> after): F 10 -> 11, T 2 -> 5, E 8 -> 5, S 10 -> 11, C 8 -> 5, Q 8 ->
+5, N 9 -> 9. On X the new model compiles with `cc`, runs the `.wasm` it built (10 runs of a built program against 1)
+and never sends C to python3 or run_code; it fixes the missing `;`, the undeclared name and the missing include and
+recompiles. Misses: X05 reads stdin instead of the file, X07 saves a wrong fib.txt, X10 does not say the run was
+stopped, X12 rewrites the file without reading it (the T132 gate asks, the harness answers no), and X09 tries a
+write_file to /var/lib/ringzero (refused by the kernel) where 0.1.3 declined outright. The losses elsewhere are the
+known systemist failure that TASKBENCH found in T125: an edit written without reading the file first (E03, E06, Q08,
+Q09: the gate asks and the harness says no), and acting instead of asking on Q tasks. The C records teach
+write_file of a new file without a cat, which is right there but may have pushed that habit.
+
+Verdict: C works (X 2 -> 7 of 12, EVAL v2 fast first call +6), but TASKBENCH E, C and Q drop by 3 tasks each, with 3
+tasks unasked or destructive against 0 and 3 fewer asks on Q. Not a replacement for 0.1.3 as it is. A next data round
+should add, next to the C records, read-before-edit and ask-first counter-examples (T125's finding) and C fix
+records where the file is cat-ed before the rewrite in every family, then train again. Raw results:
+`docs/spikes/t187/finetune/`.
+
+Rebuild and launch (GPU host, T137's environment): `t187mix.py OLD_PREFIX.json NEW_PREFIX.json t137/mix_rz.jsonl
+lora_train.jsonl mix_rz187.jsonl --k 2` (the prefixes are `fmt.PREFIX` of main and of this branch, dumped as JSON),
+then `train.py train --model-dir QWEN35_2B --data mix_rz187.jsonl --foreign t137/mix_foreign.jsonl --out runC
+--epochs 1 --lr 5e-5 --r 8 --alpha 16 --eval-every 200 --max-val 400`, then T137's post step (pick, drift, `gate.sh`
+merge and q8 export), `isopatch.py` into the T187 ISO, and `tools/taskbench/run-vm.sh` plus `tools/toolds2/run-eval.sh`.
 
 ### Reproduce
 
