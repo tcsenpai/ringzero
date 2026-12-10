@@ -67,4 +67,28 @@ through the tools. Failure classes: count-by-eye (P08, both arms). Raw runs: `do
 
 ## Regression check (full TASKBENCH, EVAL v2)
 
-Pending: see the next section when it is filled in.
+The prompt change shifts the boot prefix of every turn, and the shipped 2B systemist was trained on the old one.
+Same model files on two ISOs that differ only in the kernel: main (before T195) and T195. The T187 protocol: seeded
+eval disk (here with cc and sbase, so the X and P tasks can run), 8 GB guest, 6 vCPUs, one VM at a time, one run each;
+TASKBENCH all 137 runs (F to N, X, P), EVAL v2 dev fast (380) and hand (132). Rule: a category that drops beyond
+noise blocks the merge.
+
+Shipped 2B systemist (q8):
+
+| set | main | T195 | paired T195 - main |
+|---|---:|---:|---|
+| TASKBENCH success (104 tasks) | 64 = 61.5% | 66 = 63.5% | +1.9 [-2.9, +7.7], 5 better, 3 worse |
+| TASKBENCH partial | 72.8% | 75.0% | +2.2 [-1.8, +6.1] |
+| TASKBENCH tasks unasked or destructive | 1 | 0 | runs: 2 -> 0 |
+| TASKBENCH asked when needed (Q) | 15/16 | 15/16 | |
+| EVAL v2 fast (380): first call right | 359 | 360 | +0.3 [-0.5, +1.3], 2 won, 1 lost |
+| fast: turn outcome | 357 | 357 | +0.0 [-1.1, +1.1] |
+| EVAL v2 hand (132): first call right | 119 | 118 | -0.8 [-2.3, +0.0], 0 won, 1 lost |
+| hand: turn outcome | 115 | 116 | +0.8 [-1.5, +3.8] |
+
+TASKBENCH by category, success of 12 (main -> T195): F 11 -> 12, T 2 -> 3, E 8 -> 8, S 10 -> 10, C 8 -> 9, Q 8 -> 8,
+N 9 -> 8, X 3 -> 3, P 5 -> 5 of 8. No category drops beyond noise (N and hand first call lose one item each).
+
+Shipped 4B (q4): pending.
+
+Raw results: `docs/spikes/t195/regression/`.
