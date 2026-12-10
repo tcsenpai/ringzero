@@ -220,7 +220,7 @@
     <a href="https://github.com/tcsenpai/ringzero/blob/main/INFO.md#build-and-run">INFO.md</a>.</p>
   <figure class="term cmds">
 <pre><code>make model MODEL=4b QUANT=q4     <span class="d"># download and convert Qwen3.5-4B + the embedder</span>
-make disk                        <span class="d"># a 512 MiB data disk for your files and memory</span>
+make disk                        <span class="d"># a 2 GiB data disk for your files and memory</span>
 make wasm-apps                   <span class="d"># python3, sqlite3, jq, lua, ... onto the disk</span>
 make iso MODEL=4b QUANT=q4       <span class="d"># build the bootable image, after the apps</span>
 make run-local MODEL=4b QUANT=q4 <span class="d"># boot it in a QEMU window</span></code></pre>
@@ -240,7 +240,7 @@ create a table in /shop.db with sqlite, add three products with prices, and tell
     <a href="https://github.com/tcsenpai/ringzero/blob/main/docs/DEMOS.md">docs/DEMOS.md</a>.</p>
   <div class="callout">
     <h3>Download</h3>
-    <p>ringzero 0.2.0 "&lt;NAME&gt;" (beta). Bootable images on
+    <p>ringzero 0.2.0, the Toolbox Release (beta). Bootable images on
       <a href="https://huggingface.co/Pleistocene/ringzero">Hugging Face</a>: <code>ringzero-0.2.0-4b-q4.iso</code>
       (recommended, 8 GB guest) and <code>ringzero-0.2.0-2b-q8.iso</code> (6 GB guest). The data disk with the programs
       and the C compiler (87 MB, xz) and the checksums are on the

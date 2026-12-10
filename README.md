@@ -95,7 +95,7 @@ Prebuilt images of the latest beta (0.2.0, both editions, and the data disk) and
 
 ```sh
 make model MODEL=4b QUANT=q4     # download and convert Qwen3.5-4B + the embedder
-make disk                        # a 512 MiB data disk for your files and memory
+make disk                        # a 2 GiB data disk for your files and memory
 make wasm-apps                   # python3, sqlite3, jq, lua, ... onto the disk, precompiled for Wasmtime
 make iso MODEL=4b QUANT=q4       # build the bootable image (after the apps: it pins their hashes)
 make run-local MODEL=4b QUANT=q4 # boot it in a QEMU window

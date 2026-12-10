@@ -1,6 +1,6 @@
-# ringzero 0.2.0 "<NAME>" (beta)
+# ringzero 0.2.0 "Toolbox" (beta)
 
-Fifth beta of ringzero, an experimental x86-64 operating system where a language model (Qwen3.5) and an
+Fifth beta of ringzero, the Toolbox Release: an experimental x86-64 operating system where a language model (Qwen3.5) and an
 embedding model (Qwen3-Embedding-0.6B) run in ring 0 on one inference engine written in assembly. This release is
 about programs: the preinstalled programs run precompiled on Wasmtime, a C compiler is on the data disk, and the
 system gets a client network, a graphical desktop and kernel events. The models are the 0.1.3 ones.
@@ -112,7 +112,8 @@ Boot the 0.2.0 ISO on your 0.1.3 disk. Facts, episodes, the journal, the memory 
 kept. The boot prompt changed, so the boot cache is rebuilt once and a hibernated 0.1.3 session is not resumed. The
 old disk has no C compiler and no `.cwasm` files, so its programs run on wasmi; to get them, copy `/bin`, `/usr`
 and `/var/lib/ringzero/cwasm` from the 0.2.0 disk with mtools while no guest is running, or start from the new
-disk.
+disk. An old disk keeps its size: a 512 MiB 0.1.3 disk had 384 MiB free on its first 0.2.0 boot and 231 MiB after
+that copy. The new disk is 2 GiB.
 
 ## Requirements
 
@@ -125,7 +126,8 @@ Measured on QEMU/KVM, 8 vCPUs (details in docs/BETA.md):
 
 - CPU: x86-64 with AVX2, FMA, F16C and XSAVE, passed to the guest (`-cpu host`). AVX-512 and VNNI are not needed;
   VNNI speeds up the prompt prefill.
-- Linux host with KVM. The data disk is 512 MiB, 273 MiB free on a fresh copy (the `.cwasm` files take 173 MiB).
+- Linux host with KVM. The data disk is now 2 GiB (was 512 MiB), 1806 MiB free on a fresh copy (the `.cwasm` files
+  take 173 MiB); `ringzero-0.2.0-disk.img.xz` is 87 MB.
 
 ## Run
 
@@ -151,11 +153,13 @@ for the desktop. For the 2B use `ringzero-0.2.0-2b-q8.iso` and `-m 6G`. Then typ
 
 ## Known limits
 
-- **Less free guest RAM**: the Wasmtime code region takes 192 MiB. The 2B in 6 GB keeps 496 MiB available after
-  boot and six programs (0.1.3 after boot: 694 MiB); expect the same reduction on the 4B in 8 GB (0.1.3: 751 MiB),
-  so long `/read` documents have less room.
-- **Less free disk**: a fresh data disk has 273 MiB free. The 4B's boot cache (96 MiB) and a large hibernation image
-  (up to 197 MiB in the beta tests) may not both fit; `!poweroff` after a long session on the 4B is not measured.
+- **Smaller snapshot pool on the 4B**: the Wasmtime code region takes 192 MiB, and the 4B in 8 GB now gets a
+  512 MiB snapshot pool instead of 1024 MiB (MemAvailable 1065 MiB after boot, 0.1.3: 751 MiB). Each point takes
+  about 51 MiB, so in a test session of 10 agent turns and 6 programs the pool was full after the 7th point: later
+  turns are not saved, so `/undo` cannot reach them and Ctrl-C loses them, until `/drop` frees room.
+  The 2B in 6 GB keeps its 1024 MiB pool and 496 MiB available after boot and six programs (0.1.3 after boot: 694 MiB).
+- After that 4B session the boot cache (111 MiB) and the hibernation image (106 MiB, 7 points) took 216 MiB of the
+  2 GiB disk: 1806 MiB free before, 1590 MiB after. On a 512 MiB disk the same session left 57 MiB free.
 - **The agent is weak at C**: the 0.1.3 models were not trained for the compiler (2 of 12 C tasks done on the 2B).
   `!run cc` from the shell is the reliable way.
 - Programs built by `cc` run on wasmi, not Wasmtime: slower than the preinstalled ones.

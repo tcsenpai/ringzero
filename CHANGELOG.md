@@ -7,12 +7,13 @@ collects what is on `main` and not yet released, so the next release notes can b
 
 Nothing yet.
 
-## 0.2.0 "<NAME>"
+## 0.2.0 "Toolbox"
 
 Release notes: `release/NOTES.md` at tag v0.2.0.
 
 | Change | What it brings | Measured gain |
 |---|---|---|
+| Data disk 2 GiB (`DISK_MB` 2048, was 512) | room for the `.cwasm` files, the boot cache and hibernation next to the user's files; an existing disk keeps its size | fresh disk 1806 MiB free (512 MiB disk: 273); a 4B session and its hibernation take 216 MiB; `disk.img.xz` 87 MB either way |
 | The release disk carries the C compiler | `make beta` runs `make xcc` after `make wasm-apps`, so the data disk has `/bin/cc.wasm`, its headers and libc, and its precompiled `.cwasm` pinned by the kernel | functional |
 | Wasmtime for the shipped apps (T190, WASM speed stage 1) | the apps `make wasm-apps` and `make xcc` ship are precompiled on the build box (`make cwasm`, `tools/wtc`) and run on Wasmtime 44 in ring 0; the kernel carries the SHA-256 of every .cwasm and refuses any other (that program then runs on wasmi, as do programs built by `cc`). One WASI layer for both engines (`kernel/src/wasi.rs`); Ctrl-C and `wasm_timeout` through a 10 ms timer tick; `/sys/module/ringzero/parameters/wasm_engine` (`wasmtime`, `wasmi`). Kernel data mapped no-execute, compiled code in a W^X code region. WASI file writes flush the disk at close and fsync instead of at every write (a power cut can lose data not yet closed or synced). Build the ISO after the apps; `make iso WASMTIME=0` without Wasmtime | same boot, wasmi -> Wasmtime: fib.lua 3.5 -> 0.20 s, jq on 446 KB 987 -> 68 ms, sqlite3 2.6 -> 0.42 s, lvm.c 1.18 -> 0.17 s, Python start 2.1 -> 0.10 s; 5,000 small file writes 18.9 -> 1.6 s; XCC's suite 202/203 and Lua 24/28 as before (docs/research/WASM_SPEED.md) |
 | C for the system agent (T187) | run_wasm's description names cc and the programs it makes, the agent's run_wasm budget follows `wasm_timeout` (60 s by default, was 10 s) and a stopped run names the budget and the file; manual section "Compiling C"; TASKBENCH category X (12 C tasks); `tools/trainv3/ccgen.py` writes training records for write, compile, fix, run (2,754 train, 665 held-out). The boot prefix changes, so the `/prefill` state hash changes | TASKBENCH X before a fine-tune: 2B systemist 2/12, base 2B 0/12 (docs/research/XCC.md) |
