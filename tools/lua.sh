@@ -4,11 +4,10 @@
 #   tools/lua/lua-5.4.8-wcc.patch  wcc only compiles a goto that jumps forward out of the statements before its
 #                                  label: Lua's other gotos become loops, calls and fall-throughs (ldo.c, lvm.c,
 #                                  lstrlib.c), and luaconf.h uses Lua's own '%a' formatter (wcc's printf has none)
-#   tools/lua/rz/                  what Lua needs and XCC's libc lacks: locale.h, signal.h, the rest of stdio.h and
-#                                  time.h, system(), a working pow() and LLONG_MIN (rz.c, and headers with
-#                                  #include_next); the O(1) malloc moved to XCC's libc (T189, tools/xcc/libc.patch)
+#   (T194: what Lua needed on top of XCC's libc, tools/lua/rz, is in XCC's libc now: locale.h, signals, the rest of
+#   stdio.h and time.h, system(), pow() and LLONG_MIN; tools/xcc.sh)
 #   tools/lua/check.lua, repl.txt  a self-checking script and REPL input for the result
-#   tools/lua.sh [OUT]  (default build/lua): OUT/root/usr/src/lua (src, rz, tests, o for the objects), and
+#   tools/lua.sh [OUT]  (default build/lua): OUT/root/usr/src/lua (src, tests, o for the objects), and
 #   OUT/cmds.txt, the ringzero commands that build /usr/src/lua/lua.wasm: one `!run cc -c` per file, then the link.
 # `make lua-src` copies OUT/root onto the data disk. docs/research/XCC.md, section Lua.
 set -eu
@@ -31,9 +30,8 @@ tar xzf "$OUT/dl/lua-$LUA.tar.gz" -C "$W"
 tar xzf "$OUT/dl/lua-$LUA-tests.tar.gz" -C "$W"
 patch -s -d "$W" -p1 <"$P/lua-$LUA-wcc.patch"
 R=$OUT/root/usr/src/lua
-rm -rf "$OUT/root" && mkdir -p "$R/src" "$R/rz" "$R/tests" "$R/o"
+rm -rf "$OUT/root" && mkdir -p "$R/src" "$R/tests" "$R/o"
 cp "$W/lua-$LUA"/src/*.c "$W/lua-$LUA"/src/*.h "$R/src/"
-cp "$P"/rz/* "$R/rz/"
 cp "$W/lua-$LUA-tests"/*.lua "$R/tests/"
 cp "$P/check.lua" "$P/repl.txt" "$R/"
 echo "Lua $LUA (www.lua.org, MIT license: see src/lua.h), patched for XCC's wcc by tools/lua.sh" >"$R/README"
@@ -41,11 +39,11 @@ echo "Lua $LUA (www.lua.org, MIT license: see src/lua.h), patched for XCC's wcc 
 C=$OUT/cmds.txt
 : >"$C"
 objs=
-for f in "$R"/src/*.c "$R"/rz/rz.c; do
+for f in "$R"/src/*.c; do
     n=$(basename "$f" .c)
     [ "$n" = luac ] && continue
     d=$(basename "$(dirname "$f")")
-    echo "!run cc -Iusr/src/lua/rz -O2 -c -o usr/src/lua/o/$n.o usr/src/lua/$d/$n.c" >>"$C"
+    echo "!run cc -O2 -c -o usr/src/lua/o/$n.o usr/src/lua/$d/$n.c" >>"$C"
     objs="$objs usr/src/lua/o/$n.o"
 done
 # 1 MiB of C stack: wcc's default is 8 KiB, too small for Lua's recursion (cstack.lua, errors.lua)

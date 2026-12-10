@@ -1,9 +1,778 @@
-T189: ringzero's changes to XCC's libc (MIT, like XCC), applied by tools/xcc.sh to the pinned commit.
-malloc/free/realloc: size classes instead of K&R's list walk; calloc: overflow check; brk: a failed
-memory.grow is an error; fgetc: from the read buffer; regular files: not flushed at each newline;
-fopen: 4 KiB buffers; fread: returns a character pushed back by ungetc; strtod: "0x" needs a hex digit
-and "p" an exponent; printf: %f of 1e18 and above in full instead of %e.
-
+diff --git a/include/ctype.h b/include/ctype.h
+index 1644884d..27d9bdd1 100644
+--- a/include/ctype.h
++++ b/include/ctype.h
+@@ -13,5 +13,7 @@ int isgraph(int c);
+ int iscntrl(int c);
+ int ispunct(int c);
+ 
++int isblank(int c);  // ringzero (T194)
++
+ int tolower(int c);
+ int toupper(int c);
+diff --git a/include/errno.h b/include/errno.h
+index 067bc6a5..bed19059 100644
+--- a/include/errno.h
++++ b/include/errno.h
+@@ -46,3 +46,27 @@ extern int *__errno_location(void) /*__THROW __attribute__((__const__))*/;
+ #define EPIPE           32      /* Broken pipe */
+ #define EDOM            33      /* Math argument out of domain of func */
+ #define ERANGE          34      /* Math result not representable */
++
++// ringzero (T194): the Linux numbers past ERANGE that the POSIX layer reports
++#define EDEADLK         35
++#define ENAMETOOLONG    36
++#define ENOLCK          37
++#define ENOSYS          38
++#define ENOTEMPTY       39
++#define ELOOP           40
++#define ENOMSG          42
++#define EILSEQ          84
++#define EOVERFLOW       75
++#define ENOTSOCK        88
++#define EOPNOTSUPP      95
++#define ENOTSUP         EOPNOTSUPP
++#define EADDRINUSE      98
++#define ECONNREFUSED    111
++#define ECONNRESET      104
++#define ETIMEDOUT       110
++#define EALREADY        114
++#define EINPROGRESS     115
++#define ESTALE          116
++#define EDQUOT          122
++#define ECANCELED       125
++#define EWOULDBLOCK     EAGAIN
+diff --git a/include/fcntl.h b/include/fcntl.h
+index 2540b36a..d605cca3 100644
+--- a/include/fcntl.h
++++ b/include/fcntl.h
+@@ -45,3 +45,23 @@
+ 
+ int open(const char *fn, int flag, ...);
+ int openat(int dirfd, const char *fn, int flag, ...);
++
++// ringzero (T194)
++#include <sys/types.h>
++#define O_DIRECTORY (0200000)
++#define O_NOFOLLOW  (0400000)
++#define O_CLOEXEC   (02000000)
++#define O_NONBLOCK  (04000)
++#define O_NOCTTY    (0400)
++#define O_SYNC      (04010000)
++#define F_OK 0
++#define X_OK 1
++#define W_OK 2
++#define R_OK 4
++#define F_GETFD 1
++#define F_SETFD 2
++#define F_GETFL 3
++#define F_SETFL 4
++#define FD_CLOEXEC 1
++int fcntl(int fd, int cmd, ...);
++int creat(const char *path, mode_t mode);
+diff --git a/include/inttypes.h b/include/inttypes.h
+index 43896d65..329109a9 100644
+--- a/include/inttypes.h
++++ b/include/inttypes.h
+@@ -44,3 +44,11 @@
+ #define PRIu16   PRIu32
+ #define PRIo16   PRIo32
+ #define PRIx16   PRIx32
++
++// ringzero (T194)
++#define PRIi32 "i"
++#define PRIX32 "X"
++#define PRIiMAX "lli"
++#define PRIXMAX "llX"
++intmax_t strtoimax(const char *restrict s, char **restrict end, int base);
++uintmax_t strtoumax(const char *restrict s, char **restrict end, int base);
+diff --git a/include/limits.h b/include/limits.h
+index 03837493..92106d26 100644
+--- a/include/limits.h
++++ b/include/limits.h
+@@ -10,30 +10,53 @@
+ #define SHRT_MAX   ( 32767)  //  (2^15)-1
+ #define USHRT_MAX  (65535)  // (2^16)-1
+ 
+-#define INT_MIN    (-2147483648)  // -(2^31)
++#define INT_MIN    (-INT_MAX - 1)  // ringzero (T194): -2147483648 is not an int literal
+ #define INT_MAX    ( 2147483647)  //  (2^31)-1
+ #define UINT_MAX   (4294967295)  // (2^32)-1
+ 
+ #if defined(__ILP32__)
+ 
+-#define LONG_MIN   (-2147483648)  // -(2^31)
++#define LONG_MIN   (-LONG_MAX - 1L)  // ringzero (T194): as INT_MIN
+ #define LONG_MAX   ( 2147483647)  //  (2^31)-1
+ #define ULONG_MAX  (4294967295)  // (2^32)-1
+ 
+-#define LLONG_MIN  (-9223372036854775808LL)  // -(2^63)
++#define LLONG_MIN  (-LLONG_MAX - 1LL)  // ringzero (T185/T194): the literal does not fit and became unsigned
+ #define LLONG_MAX  ( 9223372036854775807LL)  //  (2^63)-1
+ #define ULLONG_MAX (18446744073709551615ULL)  // (2^64)-1
+ 
+ #elif defined(__LP64__)
+ 
+-#define LONG_MIN   (-9223372036854775808L)  // -(2^63)
++#define LONG_MIN   (-LONG_MAX - 1L)  // ringzero (T194): as LLONG_MIN
+ #define LONG_MAX   ( 9223372036854775807L)  //  (2^63)-1
+ #define ULONG_MAX  (18446744073709551615UL)  // (2^64)-1
+ 
+-#define LLONG_MIN  (-9223372036854775808LL)  // -(2^63)
++#define LLONG_MIN  (-LLONG_MAX - 1LL)  // ringzero (T185/T194): the literal does not fit and became unsigned
+ #define LLONG_MAX  ( 9223372036854775807LL)  //  (2^63)-1
+ #define ULLONG_MAX (18446744073709551615ULL)  // (2^64)-1
+ 
+ #endif
+ 
+ #define PATH_MAX  (512)
++
++// ringzero (T194)
++#define NAME_MAX  255
++#define _POSIX_ARG_MAX 4096
++#define _POSIX_NAME_MAX 14
++#define _POSIX_PATH_MAX 256
++#define _POSIX_OPEN_MAX 20
++#define _POSIX2_LINE_MAX 2048
++#define CHARCLASS_NAME_MAX 14
++#define LINE_MAX  2048
++#define SSIZE_MAX LONG_MAX
++#define NGROUPS_MAX 32
++#define _POSIX_HOST_NAME_MAX 255
++#define HOST_NAME_MAX 64
++#define LOGIN_NAME_MAX 256
++#define ARG_MAX 131072
++#define MB_LEN_MAX 4
++#define _POSIX2_RE_DUP_MAX 255
++#define RE_DUP_MAX 255
++#define BC_BASE_MAX 99
++#define BC_DIM_MAX 2048
++#define BC_SCALE_MAX 99
++#define BC_STRING_MAX 1000
+diff --git a/include/signal.h b/include/signal.h
+index 1e093d9c..c9801dca 100644
+--- a/include/signal.h
++++ b/include/signal.h
+@@ -1,6 +1,6 @@
+ #pragma once
+ 
+-#if !defined(__wasm)
++// ringzero (T194): on wasm too (Linux numbers); a WASI program gets no signals, so the calls only record
+ #include <sys/types.h>  // pid_t
+ 
+ #if defined(__APPLE__)
+@@ -74,9 +74,30 @@
+ #endif
+ 
+ #define SIG_DFL  ((void (*)(int))0)
++#define SIG_IGN  ((void (*)(int))1)
++#define SIG_ERR  ((void (*)(int))-1)
++
++typedef int sig_atomic_t;
++typedef void (*sighandler_t)(int);
++typedef unsigned long sigset_t;
++struct sigaction {
++  void (*sa_handler)(int);
++  sigset_t sa_mask;
++  int sa_flags;
++};
++#define SA_RESTART 0x10000000
++#define SIG_BLOCK   0
++#define SIG_UNBLOCK 1
++#define SIG_SETMASK 2
++int sigaction(int sig, const struct sigaction *restrict act, struct sigaction *restrict old);
++int sigemptyset(sigset_t *set);
++int sigfillset(sigset_t *set);
++int sigaddset(sigset_t *set, int sig);
++int sigdelset(sigset_t *set, int sig);
++int sigismember(const sigset_t *set, int sig);
++int sigprocmask(int how, const sigset_t *restrict set, sigset_t *restrict old);
+ 
+ int kill(pid_t pid, int sig);
+ int raise(int sig);
+ 
+ void (*signal(int sig, void (*func)(int)))(int);
+-#endif
+diff --git a/include/stdint.h b/include/stdint.h
+index e3973adf..5f82e0bc 100644
+--- a/include/stdint.h
++++ b/include/stdint.h
+@@ -2,7 +2,7 @@
+ 
+ #include <stddef.h>
+ 
+-typedef char            int8_t;
++typedef signed char     int8_t;  // ringzero (T194): was char
+ typedef unsigned char   uint8_t;
+ 
+ typedef short           int16_t;
+@@ -17,38 +17,84 @@ typedef unsigned long long  uint64_t;
+ typedef               long  intptr_t;
+ typedef      unsigned long  uintptr_t;
+ 
++// ringzero (T194): the least and fast types (bison's parsers use them)
++typedef int8_t   int_least8_t;
++typedef uint8_t  uint_least8_t;
++typedef int16_t  int_least16_t;
++typedef uint16_t uint_least16_t;
++typedef int32_t  int_least32_t;
++typedef uint32_t uint_least32_t;
++typedef int64_t  int_least64_t;
++typedef uint64_t uint_least64_t;
++typedef int8_t   int_fast8_t;
++typedef uint8_t  uint_fast8_t;
++typedef int32_t  int_fast16_t;
++typedef uint32_t uint_fast16_t;
++typedef int32_t  int_fast32_t;
++typedef uint32_t uint_fast32_t;
++typedef int64_t  int_fast64_t;
++typedef uint64_t uint_fast64_t;
++
+ typedef          long long  intmax_t;
+ typedef unsigned long long  uintmax_t;
+ 
+-#define INT8_MIN     -128
++#define INT8_MIN     (-128)
+ #define INT8_MAX     127
+ #define UINT8_MAX    255U
+ 
+-#define INT16_MIN    -32768
++#define INT16_MIN    (-32768)
+ #define INT16_MAX    32767
+ #define UINT16_MAX   65535U
+ 
+-#define INT32_MIN    -2147483648
++#define INT32_MIN    (-INT32_MAX - 1)  // ringzero (T194): -2147483648 is not an int
+ #define INT32_MAX    2147483647
+ #define UINT32_MAX   4294967295U
+ 
+-#define INT64_MIN    -9223372036854775808
+-#define INT64_MAX    9223372036854775807
+-#define UINT64_MAX   18446744073709551615U
++#define INT64_MIN    (-INT64_MAX - 1LL)  // ringzero (T194): the literal did not fit
++#define INT64_MAX    9223372036854775807LL
++#define UINT64_MAX   18446744073709551615ULL
+ 
+ #define INTMAX_MIN   INT64_MIN
+ #define INTMAX_MAX   INT64_MAX
+ #define UINTMAX_MAX  UINT64_MAX
+ 
+ #if defined(__ILP32__)
+-#define INTPTR_MIN   -2147483648L
++#define INTPTR_MIN   (-INTPTR_MAX - 1L)
+ #define INTPTR_MAX   2147483647L
+ #define UINTPTR_MAX  4294967295UL
+ 
+ #else
+-#define INTPTR_MIN   -9223372036854775808L
++#define INTPTR_MIN   (-INTPTR_MAX - 1L)
+ #define INTPTR_MAX   9223372036854775807L
+ #define UINTPTR_MAX  18446744073709551615UL
+ #endif
+ 
+ #define SIZE_MAX     UINTPTR_MAX
++
++// ringzero (T194)
++#define INT_LEAST8_MAX   INT8_MAX
++#define INT_LEAST16_MAX  INT16_MAX
++#define INT_LEAST32_MAX  INT32_MAX
++#define INT_LEAST64_MAX  INT64_MAX
++#define UINT_LEAST8_MAX  UINT8_MAX
++#define UINT_LEAST16_MAX UINT16_MAX
++#define UINT_LEAST32_MAX UINT32_MAX
++#define UINT_LEAST64_MAX UINT64_MAX
++#define INT_FAST8_MAX    INT8_MAX
++#define INT_FAST16_MAX   INT32_MAX
++#define INT_FAST32_MAX   INT32_MAX
++#define INT_FAST64_MAX   INT64_MAX
++#define UINT_FAST8_MAX   UINT8_MAX
++#define UINT_FAST16_MAX  UINT32_MAX
++#define UINT_FAST32_MAX  UINT32_MAX
++#define UINT_FAST64_MAX  UINT64_MAX
++#define INT8_C(c)    c
++#define INT16_C(c)   c
++#define INT32_C(c)   c
++#define INT64_C(c)   c ## LL
++#define UINT8_C(c)   c
++#define UINT16_C(c)  c
++#define UINT32_C(c)  c ## U
++#define UINT64_C(c)  c ## ULL
++#define INTMAX_C(c)  c ## LL
++#define UINTMAX_C(c) c ## ULL
+diff --git a/include/stdio.h b/include/stdio.h
+index c268ea98..97a86d5a 100644
+--- a/include/stdio.h
++++ b/include/stdio.h
+@@ -96,3 +96,25 @@ FILE *open_memstream(char **ptr, size_t *sizeloc);
+ #if !defined(__wasm)
+ int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath);
+ #endif
++
++// ringzero (T194, partly from T185's Lua layer)
++#define BUFSIZ 1024
++#define _IOFBF 0
++#define _IOLBF 1
++#define _IONBF 2
++#define L_tmpnam 32
++#define P_tmpdir "/tmp"
++#define FILENAME_MAX 4096
++int ferror(FILE *fp);
++void clearerr(FILE *fp);
++FILE *freopen(const char *path, const char *mode, FILE *fp);
++int setvbuf(FILE *fp, char *buf, int mode, size_t size);
++void setbuf(FILE *fp, char *buf);
++char *tmpnam(char *s);
++ssize_t getdelim(char **lineptr, size_t *n, int delim, FILE *stream);
++FILE *popen(const char *command, const char *mode);
++int pclose(FILE *fp);
++int dprintf(int fd, const char *fmt, ...);
++#if defined(__wasm)
++int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath);
++#endif
+diff --git a/include/stdlib.h b/include/stdlib.h
+index 5bb98e0a..5152df93 100644
+--- a/include/stdlib.h
++++ b/include/stdlib.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <stddef.h>  // size_t
++#include <wchar.h>  // wchar_t
+ 
+ #define RAND_MAX  (0x7fffffff)
+ 
+@@ -50,7 +51,25 @@ int mkstemps(char *tmpl, int suffixlen);
+ 
+ char *getenv(const char *varname);
+ 
+-#if !defined(__wasm)
+-int system(const char *command);
+-void abort(void);
+-#endif
++int system(const char *command);  // ringzero (T194): declared on wasm too; there it reports no shell
++_Noreturn void abort(void);
++
++// ringzero (T194)
++#define MB_CUR_MAX 4
++typedef struct { int quot, rem; } div_t;
++typedef struct { long quot, rem; } ldiv_t;
++div_t div(int a, int b);
++ldiv_t ldiv(long a, long b);
++int mblen(const char *s, size_t n);
++int mbtowc(wchar_t *restrict pwc, const char *restrict s, size_t n);
++int wctomb(char *s, wchar_t wc);
++size_t mbstowcs(wchar_t *restrict ws, const char *restrict s, size_t n);
++size_t wcstombs(char *restrict s, const wchar_t *restrict ws, size_t n);
++int setenv(const char *name, const char *value, int overwrite);
++int unsetenv(const char *name);
++int putenv(char *s);
++char *realpath(const char *restrict path, char *restrict resolved);
++char *mkdtemp(char *tmpl);
++_Noreturn void _Exit(int status);
++long random(void);
++void srandom(unsigned seed);
+diff --git a/include/string.h b/include/string.h
+index 0ce9ba09..4c607a2d 100644
+--- a/include/string.h
++++ b/include/string.h
+@@ -41,3 +41,11 @@ int strerror_r(int no, char *dst, size_t n);
+ 
+ char *strtok(char *src, const char *delim);
+ char *strtok_r(char *src, const char *delim, char **ptr);
++
++// ringzero (T194)
++char *strsignal(int sig);
++char *strsep(char **sp, const char *delim);
++void *memmem(const void *h, size_t hl, const void *n, size_t nl);
++char *strcasestr(const char *h, const char *n);
++size_t strlcpy(char *dst, const char *src, size_t n);
++size_t strlcat(char *dst, const char *src, size_t n);
+diff --git a/include/sys/ioctl.h b/include/sys/ioctl.h
+index cc2ceab1..526e2332 100644
+--- a/include/sys/ioctl.h
++++ b/include/sys/ioctl.h
+@@ -22,3 +22,9 @@ int ioctl(int fd, int request, ...);
+ #ifdef __cplusplus
+ }  // extern "C"
+ #endif
++
++// ringzero (T194): the console size request (ioctl fails with ENOTTY on wasm: programs use COLUMNS or a default)
++struct winsize {
++  unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel;
++};
++#define TIOCGWINSZ (0x5413)
+diff --git a/include/sys/stat.h b/include/sys/stat.h
+index 2251b3be..9300f672 100644
+--- a/include/sys/stat.h
++++ b/include/sys/stat.h
+@@ -5,16 +5,8 @@
+ #include <stdint.h>
+ #include <sys/types.h>  // off_t
+ 
+-typedef unsigned long ino_t;
+-typedef uint32_t uid_t;
+-typedef uint32_t gid_t;
+-typedef unsigned long blkcnt_t;
+ 
+ #if defined(__APPLE__)
+-typedef int32_t dev_t;
+-typedef uint16_t mode_t;
+-typedef uint16_t nlink_t;
+-typedef int32_t blksize_t;
+ 
+ // __DARWIN_STRUCT_STAT64
+ struct stat {
+@@ -41,10 +33,6 @@ struct stat {
+   int64_t     st_qspare[2];           /* RESERVED: DO NOT USE! */
+ };
+ #elif defined(__x86_64__)
+-typedef unsigned long dev_t;
+-typedef int mode_t;
+-typedef unsigned long nlink_t;
+-typedef unsigned long blksize_t;
+ 
+ struct stat {
+   dev_t     st_dev;
+@@ -71,10 +59,6 @@ struct stat {
+ };
+ 
+ #else
+-typedef unsigned long dev_t;
+-typedef int mode_t;
+-typedef unsigned int nlink_t;
+-typedef unsigned long blksize_t;
+ 
+ struct stat {
+   dev_t     st_dev;
+@@ -122,7 +106,7 @@ int fchmodat(int dirfd, const char *pathname, mode_t mode, int flags);
+ #define S_ISBLK(m)   (((m) & S_IFMT) == S_IFBLK)
+ #define S_ISLNK(m)   (((m) & S_IFMT) == S_IFLNK)
+ #define S_ISSOCK(m)  (((m) & S_IFMT) == S_IFSOCK)
+-#define S_ISFIFO(m)  (((m) & S_IFMT) == S_IFFIFO)
++#define S_ISFIFO(m)  (((m) & S_IFMT) == S_IFIFO)  // ringzero (T194): was S_IFFIFO
+ 
+ int stat(const char *pathname, struct stat *buf);
+ int fstat(int fd, struct stat *buf);
+@@ -140,3 +124,30 @@ int fstatat64(int fd, const char *pathname, struct stat *buf, int flag);
+ #define lstat(pathname, buf)  lstat64(pathname, buf)
+ #define fstatat(fd, p, b, f)  fstatat64(fd, p, b, f)
+ #endif
++
++// ringzero (T194): the rest of POSIX sys/stat.h (libsrc/_wasm/posix)
++#define S_IRWXU 0700
++#define S_IRUSR 0400
++#define S_IWUSR 0200
++#define S_IXUSR 0100
++#define S_IRWXG 070
++#define S_IRGRP 040
++#define S_IWGRP 020
++#define S_IXGRP 010
++#define S_IRWXO 07
++#define S_IROTH 04
++#define S_IWOTH 02
++#define S_IXOTH 01
++#define S_ISUID 04000
++#define S_ISGID 02000
++#define S_ISVTX 01000
++
++#define UTIME_NOW  ((1l << 30) - 1l)
++#define UTIME_OMIT ((1l << 30) - 2l)
++
++mode_t umask(mode_t mask);
++int fchmod(int fd, mode_t mode);
++int mkfifo(const char *path, mode_t mode);
++int mknod(const char *path, mode_t mode, dev_t dev);
++int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags);
++int futimens(int fd, const struct timespec times[2]);
+diff --git a/include/sys/types.h b/include/sys/types.h
+index bec7a1ac..f885ea19 100644
+--- a/include/sys/types.h
++++ b/include/sys/types.h
+@@ -4,6 +4,30 @@ typedef long ssize_t;
+ 
+ typedef long off_t;
+ 
+-#if !defined(__wasm)
+-typedef int pid_t;
++typedef int pid_t;  // ringzero (T194): also on wasm, for the POSIX layer
++
++#ifndef _ID_T_DEFINED
++#define _ID_T_DEFINED
++typedef unsigned long ino_t;
++typedef unsigned int uid_t;
++typedef unsigned int gid_t;
++typedef unsigned long blkcnt_t;
++#if defined(__APPLE__)
++typedef int dev_t;
++typedef unsigned short mode_t;
++typedef unsigned short nlink_t;
++typedef int blksize_t;
++#elif defined(__x86_64__)
++typedef unsigned long dev_t;
++typedef int mode_t;
++typedef unsigned long nlink_t;
++typedef unsigned long blksize_t;
++#else
++typedef unsigned long dev_t;
++typedef int mode_t;
++typedef unsigned int nlink_t;
++typedef unsigned long blksize_t;
+ #endif
++#endif
++
++typedef long time_t;
+diff --git a/include/sys/wait.h b/include/sys/wait.h
+index 76d77741..90b57f7b 100644
+--- a/include/sys/wait.h
++++ b/include/sys/wait.h
+@@ -1,6 +1,6 @@
+ #pragma once
+ 
+-#if !defined(__wasm)
++// ringzero (T194): on wasm too, where wait fails with ECHILD
+ #include <sys/types.h>  // pid_t
+ 
+ #define _WSTOPPED       0x7f
+@@ -25,4 +25,4 @@ struct rusage;
+ pid_t wait(int *status);
+ pid_t waitpid(pid_t, int*, int);
+ pid_t wait4(pid_t pid, int *status, int options, struct rusage *usage);
+-#endif
++#define WNOHANG 1
+diff --git a/include/time.h b/include/time.h
+index d33b24e5..9194455e 100644
+--- a/include/time.h
++++ b/include/time.h
+@@ -14,3 +14,32 @@ typedef enum {
+ 
+ time_t time(time_t *timer);
+ int clock_gettime(clockid_t clk_id, struct timespec *tp);
++
++// ringzero (T194, from T185's Lua layer): calendar time, UTC only (ringzero has no time zones)
++#include <stddef.h>
++typedef long long clock_t;
++#define CLOCKS_PER_SEC 1000000
++#define CLOCK_MONOTONIC ((clockid_t)1)
++struct tm {
++  int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
++  long tm_gmtoff;
++  const char *tm_zone;
++};
++extern long timezone;
++extern int daylight;
++extern char *tzname[2];
++void tzset(void);
++clock_t clock(void);
++double difftime(time_t t1, time_t t0);
++time_t mktime(struct tm *tm);
++time_t timegm(struct tm *tm);
++struct tm *gmtime(const time_t *t);
++struct tm *gmtime_r(const time_t *restrict t, struct tm *restrict tm);
++struct tm *localtime(const time_t *t);
++struct tm *localtime_r(const time_t *restrict t, struct tm *restrict tm);
++size_t strftime(char *restrict s, size_t max, const char *restrict fmt, const struct tm *restrict tm);
++char *strptime(const char *restrict s, const char *restrict fmt, struct tm *restrict tm);
++char *asctime(const struct tm *tm);
++char *ctime(const time_t *t);
++int clock_settime(clockid_t clk_id, const struct timespec *tp);
++int nanosleep(const struct timespec *req, struct timespec *rem);
+diff --git a/include/unistd.h b/include/unistd.h
+index 46e7da84..76dceabe 100644
+--- a/include/unistd.h
++++ b/include/unistd.h
+@@ -56,3 +56,73 @@ int execve(const char *, char *const[], char *const[]);
+ pid_t getpid(void);
+ pid_t getppid(void);
+ #endif
++
++#if defined(__wasm)
++// ringzero (T194): the POSIX calls WASI preview 1 can do (libsrc/_wasm/posix), and the process calls it cannot
++// (fork, exec, pipe, dup2, kill: they fail with ENOSYS, so a program built from POSIX sources still links)
++#include <sys/types.h>
++#define F_OK 0
++#define X_OK 1
++#define W_OK 2
++#define R_OK 4
++#define _SC_ARG_MAX 0
++#define _SC_CHILD_MAX 1
++#define _SC_CLK_TCK 2
++#define _SC_NGROUPS_MAX 3
++#define _SC_OPEN_MAX 4
++#define _SC_PAGESIZE 30
++#define _SC_PAGE_SIZE _SC_PAGESIZE
++#define _SC_LINE_MAX 43
++#define _SC_HOST_NAME_MAX 180
++#define _SC_LOGIN_NAME_MAX 71
++#define _SC_NPROCESSORS_ONLN 84
++#define _PC_NAME_MAX 3
++#define _PC_PATH_MAX 4
++extern char *optarg;
++extern int optind, opterr, optopt;
++int getopt(int argc, char *const argv[], const char *optstring);
++int access(const char *path, int mode);
++int faccessat(int dirfd, const char *path, int mode, int flags);
++int unlinkat(int dirfd, const char *path, int flags);
++int isatty(int fd);
++char *ttyname(int fd);
++int dup(int fd);
++int dup2(int oldfd, int newfd);
++int pipe(int fds[2]);
++pid_t fork(void);
++int execv(const char *path, char *const argv[]);
++int execvp(const char *file, char *const argv[]);
++int execve(const char *path, char *const argv[], char *const envp[]);
++pid_t getpid(void);
++pid_t getppid(void);
++pid_t setsid(void);
++uid_t getuid(void);
++uid_t geteuid(void);
++gid_t getgid(void);
++gid_t getegid(void);
++int gethostname(char *name, size_t len);
++long sysconf(int name);
++long pathconf(const char *path, int name);
++unsigned sleep(unsigned seconds);
++int usleep(unsigned usec);
++int fsync(int fd);
++void sync(void);
++int ftruncate(int fd, off_t length);
++int truncate(const char *path, off_t length);
++ssize_t readlink(const char *restrict path, char *restrict buf, size_t len);
++int symlink(const char *target, const char *path);
++int link(const char *oldpath, const char *newpath);
++int chown(const char *path, uid_t uid, gid_t gid);
++int lchown(const char *path, uid_t uid, gid_t gid);
++int fchown(int fd, uid_t uid, gid_t gid);
++int fchdir(int fd);
++int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags);
++int symlinkat(const char *target, int dirfd, const char *path);
++int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags);
++_Noreturn void _exit(int status);
++char *getlogin(void);
++int sethostname(const char *name, size_t len);
++pid_t getpgrp(void);
++int execl(const char *path, const char *arg, ...);
++int execlp(const char *file, const char *arg, ...);
++#endif
+diff --git a/include/wchar.h b/include/wchar.h
+index b05b8426..ccfe3f22 100644
+--- a/include/wchar.h
++++ b/include/wchar.h
+@@ -1,6 +1,27 @@
+ #pragma once
+ 
++#include <stddef.h>  // size_t
++
+ #ifndef _WCHAR_T_DEFINED
+ #define _WCHAR_T_DEFINED
+ typedef unsigned int wchar_t;
+ #endif
++
++// ringzero (T194): UTF-8 multibyte conversions (libsrc/_wasm/posix/mb.c) and musl's wcwidth
++typedef unsigned int wint_t;
++typedef struct { unsigned __opaque1, __opaque2; } mbstate_t;
++#define WEOF ((wint_t)-1)
++
++#ifndef MB_LEN_MAX
++#define MB_LEN_MAX 4
++#endif
++
++int mbsinit(const mbstate_t *ps);
++size_t mbrtowc(wchar_t *restrict pwc, const char *restrict s, size_t n, mbstate_t *restrict ps);
++size_t mbrlen(const char *restrict s, size_t n, mbstate_t *restrict ps);
++size_t wcrtomb(char *restrict s, wchar_t wc, mbstate_t *restrict ps);
++int wcwidth(wchar_t wc);
++int wcswidth(const wchar_t *s, size_t n);
++size_t wcslen(const wchar_t *s);
++wchar_t *wcschr(const wchar_t *s, wchar_t c);
++int wcscmp(const wchar_t *a, const wchar_t *b);
+diff --git a/libsrc/Makefile b/libsrc/Makefile
+index 391564d9..52e42b12 100644
+--- a/libsrc/Makefile
++++ b/libsrc/Makefile
+@@ -121,6 +121,9 @@ WCC_LIB_DIR:=../lib
+ WCC_LIBS:=$(WCC_LIB_DIR)/wcrt0.a $(WCC_LIB_DIR)/wlibc.a
+ 
+ WASM_UNISTD_DIR:=$(SRC_DIR)/_wasm/unistd
++# ringzero (T194): the POSIX layer, and musl's regex, fnmatch, tsearch and wide character classes
++WASM_POSIX_DIR:=$(SRC_DIR)/_wasm/posix
++WASM_MUSL_DIR:=$(SRC_DIR)/_wasm/musl
+ WASM_CRT0_DIR:=$(SRC_DIR)/_wasm/crt0
+ 
+ WCC_CRT0_SRCS:=$(wildcard $(WASM_CRT0_DIR)/*.c)
+@@ -132,6 +135,8 @@ WCC_LIBC_SRCS:=\
+ 	$(wildcard $(STDLIB_DIR)/*.c) \
+ 	$(wildcard $(STRING_DIR)/*.c) \
+ 	$(wildcard $(WASM_UNISTD_DIR)/*.c) \
++	$(wildcard $(WASM_POSIX_DIR)/*.c) \
++	$(wildcard $(WASM_MUSL_DIR)/*.c) \
+ 
+ WCC_CRT0_OBJS:=$(addprefix $(WCC_OBJ_DIR)/,$(notdir $(WCC_CRT0_SRCS:.c=.o)))
+ WCC_LIBC_OBJS:=$(addprefix $(WCC_OBJ_DIR)/,$(notdir $(WCC_LIBC_SRCS:.c=.o)))
+@@ -159,8 +164,12 @@ define DEFINE_WCCOBJ_TARGET
+ $(WCC_OBJ_DIR)/%.o: $(1)/%.c
+ 	$(CC) -c -o $$@ -Wall -Werror $(WCC_CFLAGS) $$<
+ endef
+-WCC_SRC_DIRS:=$(MATH_DIR) $(MISC_DIR) $(STDIO_DIR) $(STDLIB_DIR) $(STRING_DIR) $(WASM_UNISTD_DIR) $(WASM_CRT0_DIR)
++WCC_SRC_DIRS:=$(MATH_DIR) $(MISC_DIR) $(STDIO_DIR) $(STDLIB_DIR) $(STRING_DIR) $(WASM_UNISTD_DIR) $(WASM_CRT0_DIR) \
++	$(WASM_POSIX_DIR)
+ $(foreach D, $(WCC_SRC_DIRS), $(eval $(call DEFINE_WCCOBJ_TARGET,$(D))))
++# ringzero (T194): musl's sources as they are, so without -Wall -Werror (unused locale_t arguments)
++$(WCC_OBJ_DIR)/%.o: $(WASM_MUSL_DIR)/%.c
++	$(CC) -c -o $@ $(WCC_CFLAGS) $<
+ 
+ .PHONY: wcc-libs
+ wcc-libs: $(WCC_LIBS)
+diff --git a/libsrc/_wasm/unistd/_search_preopen.c b/libsrc/_wasm/unistd/_search_preopen.c
+index f48867fd..c5f14a88 100644
+--- a/libsrc/_wasm/unistd/_search_preopen.c
++++ b/libsrc/_wasm/unistd/_search_preopen.c
+@@ -31,6 +31,8 @@ bool _search_preopen(const char *fn_org, void *data, SearchFileCallback callback
+   _canonicalize_path_cwd(fn, sizeof(fn), fn_org);
+ 
+   size_t fnlen = strlen(fn);
++  if (fnlen > 1 && fn[fnlen - 1] == '/')  // ringzero (T194): "./" (the canonical ".") and "dir/" name the directory
++    fn[--fnlen] = '\0';
+   for (int base_fd = 3; base_fd < __max_preopen_fd; ++base_fd) {
+     Prestat prestat;
+     fd_prestat_get(base_fd, &prestat);
+@@ -49,9 +51,14 @@ bool _search_preopen(const char *fn_org, void *data, SearchFileCallback callback
+     if (strncmp(fn, buf, l) == 0 && fn[l] == '/') {
+       fn2 = fn + (l + 1);
+       fnlen2 = fnlen - (l + 1);
++    } else if (strncmp(fn, buf, l) == 0 && fn[l] == '\0' && *fn == '/') {  // ringzero (T194): the preopen itself
++      fn2 = ".";
++      fnlen2 = 1;
+     } else if (l == 1 && *buf == '/' && *fn == '/') {
+       fn2 = fn + 1;
+       fnlen2 = fnlen - 1;
++    } else if (*fn == '/') {  // ringzero (T194): an absolute path outside this preopen is not under it
++      continue;
+     }
+ 
+     if (callback(base_fd, fn2, fnlen2, data))
+diff --git a/libsrc/_wasm/unistd/_set_stat.c b/libsrc/_wasm/unistd/_set_stat.c
+index bdc9a605..0c2a202d 100644
+--- a/libsrc/_wasm/unistd/_set_stat.c
++++ b/libsrc/_wasm/unistd/_set_stat.c
+@@ -21,7 +21,14 @@ void _set_stat(Filestat *fs, struct stat *st) {
+   st->st_gid = 0;
+   st->st_rdev = 0;
+   st->st_size = fs->size;
+-  st->st_blksize = 0;
+-  st->st_blocks = 0;
+-  // TODO: atim, mtim, ctim
++  st->st_blksize = 4096;
++  st->st_blocks = (fs->size + 511) / 512;
++  // ringzero (T194): the times (XCC left them 0) and permission bits: FAT keeps none, so the usual defaults
++  st->st_mode |= S_ISDIR(mode) ? 0755 : 0644;
++  st->st_atim.tv_sec = fs->atim / 1000000000ULL;
++  st->st_atim.tv_nsec = fs->atim % 1000000000ULL;
++  st->st_mtim.tv_sec = fs->mtim / 1000000000ULL;
++  st->st_mtim.tv_nsec = fs->mtim % 1000000000ULL;
++  st->st_ctim.tv_sec = fs->ctim / 1000000000ULL;
++  st->st_ctim.tv_nsec = fs->ctim % 1000000000ULL;
+ }
 diff --git a/libsrc/_wasm/unistd/brk.c b/libsrc/_wasm/unistd/brk.c
 index c966c549..f02f08b6 100644
 --- a/libsrc/_wasm/unistd/brk.c
@@ -36,8 +805,266 @@ index c966c549..f02f08b6 100644
    return 0;
  }
  
+diff --git a/libsrc/_wasm/unistd/mkdir.c b/libsrc/_wasm/unistd/mkdir.c
+index 67c58fdc..bc449a7e 100644
+--- a/libsrc/_wasm/unistd/mkdir.c
++++ b/libsrc/_wasm/unistd/mkdir.c
+@@ -5,17 +5,22 @@
+ 
+ #include "_search_preopen.h"
+ 
++extern int __wasi_err;  // ringzero (T194): the real errno
++int _wasi_errno(int e);
++
+ static bool search_mkdir(int base_fd, const char *fn, size_t fnlen, void *data) {
+   (void)data;
+   uint32_t result = path_create_directory(base_fd, fn, fnlen);
++  __wasi_err = result;
+   return result == 0;
+ }
+ 
+ int mkdir(const char *fn, mode_t mode) {
+   (void)mode;
++  __wasi_err = 44;
+   if (_search_preopen(fn, NULL, search_mkdir))
+     return 0;
+ 
+-  errno = EPERM;  // TODO
++  errno = _wasi_errno(__wasi_err);
+   return -1;
+ }
+diff --git a/libsrc/_wasm/unistd/open.c b/libsrc/_wasm/unistd/open.c
+index de2df5cb..c8740f67 100644
+--- a/libsrc/_wasm/unistd/open.c
++++ b/libsrc/_wasm/unistd/open.c
+@@ -5,6 +5,9 @@
+ 
+ #include "_search_preopen.h"
+ 
++extern int __wasi_err;
++int _wasi_errno(int e);
++
+ bool _search_preopen(const char *fn, void *data, SearchFileCallback callback);
+ 
+ typedef struct {
+@@ -20,6 +23,7 @@ static bool search_open(int base_fd, const char *fn, size_t fnlen, void *data) {
+   OpenData *od = (OpenData*)data;
+   uint32_t result = path_open(base_fd, od->dirflags, fn, fnlen, od->oflags, od->fs_rights_base,
+                               od->fs_rights_inheriting, od->fdflags, &od->opened);
++  __wasi_err = result;  // ringzero (T194)
+   return result == 0;
+ }
+ 
+@@ -73,9 +77,13 @@ int open(const char *fn, int flag, ...) {
+       od.fdflags |= FDFLAGS_APPEND;
+   }
+ 
++  if (flag & O_DIRECTORY)  // ringzero (T194)
++    od.oflags |= OFLAGS_DIRECTORY;
++
++  __wasi_err = 44;  // noent, if no preopen matches
+   if (_search_preopen(fn, &od, search_open))
+     return od.opened;
+ 
+-  errno = ENOENT;  // (flag & O_CREAT) ? EEXIST, or something.
++  errno = _wasi_errno(__wasi_err);  // ringzero (T194): was ENOENT for every failure
+   return -1;
+ }
+diff --git a/libsrc/_wasm/unistd/rename_wasi.c b/libsrc/_wasm/unistd/rename_wasi.c
+index 53afb6cd..b325f3a1 100644
+--- a/libsrc/_wasm/unistd/rename_wasi.c
++++ b/libsrc/_wasm/unistd/rename_wasi.c
+@@ -8,6 +8,8 @@
+ 
+ #include "_search_preopen.h"
+ 
++int _wasi_errno(int e);
++
+ typedef struct {
+   char paths[PATH_MAX];
+   int base_fd;
+@@ -25,7 +27,7 @@ static bool search(int base_fd, const char *fn, size_t fnlen, void *data) {
+ int rename(const char *oldpath, const char *newpath) {
+   char *newpath_copied = strdup(newpath);
+   if (newpath_copied == NULL) {
+-    errno = -ENOMEM;
++    errno = ENOMEM;  // ringzero (T194): was negative
+     return -1;
+   }
+   char *newdir = dirname(newpath_copied);
+@@ -34,7 +36,7 @@ int rename(const char *oldpath, const char *newpath) {
+   Info oldinfo, newinfo;
+   if (!_search_preopen(oldpath, &oldinfo, search) ||
+       !_search_preopen(newdir, &newinfo, search)) {
+-    errno = -ENOENT;
++    errno = ENOENT;
+   } else {
+     char *newbn = basename((char*)newpath);
+     size_t newbnlen = strlen(newbn);
+@@ -53,7 +55,7 @@ int rename(const char *oldpath, const char *newpath) {
+     int r = path_rename(oldinfo.base_fd, oldinfo.paths, strlen(oldinfo.paths),
+                         newinfo.base_fd, newpath2, len);
+     if (r != 0) {
+-      errno = -EIO;
++      errno = _wasi_errno(r);  // ringzero (T194): was -EIO
+     } else {
+       result = 0;
+     }
+diff --git a/libsrc/_wasm/unistd/rmdir.c b/libsrc/_wasm/unistd/rmdir.c
+index 0e29b4fa..2b41912c 100644
+--- a/libsrc/_wasm/unistd/rmdir.c
++++ b/libsrc/_wasm/unistd/rmdir.c
+@@ -5,16 +5,21 @@
+ 
+ #include "_search_preopen.h"
+ 
++extern int __wasi_err;  // ringzero (T194): the real errno
++int _wasi_errno(int e);
++
+ static bool search_rmdir(int base_fd, const char *fn, size_t fnlen, void *data) {
+   (void)data;
+   int result = path_remove_directory(base_fd, fn, fnlen);
++  __wasi_err = result;
+   return result == 0;
+ }
+ 
+ int rmdir(const char *fn) {
++  __wasi_err = 44;
+   if (_search_preopen(fn, NULL, search_rmdir))
+     return 0;
+ 
+-  errno = ENOENT;
++  errno = _wasi_errno(__wasi_err);
+   return -1;
+ }
+diff --git a/libsrc/_wasm/unistd/stat.c b/libsrc/_wasm/unistd/stat.c
+index 1b7fb734..cd18e1bc 100644
+--- a/libsrc/_wasm/unistd/stat.c
++++ b/libsrc/_wasm/unistd/stat.c
+@@ -5,12 +5,16 @@
+ 
+ #include "_search_preopen.h"
+ 
++extern int __wasi_err;  // ringzero (T194): the real errno
++int _wasi_errno(int e);
++
+ extern void _set_stat(Filestat *fs, struct stat *st);
+ 
+ static bool search_stat(int base_fd, const char *fn, size_t fnlen, void *data) {
+   struct stat *st = data;
+   Filestat fs;
+   uint32_t result = path_filestat_get(base_fd, 0, fn, fnlen, &fs);
++  __wasi_err = result;
+   if (result != 0)
+     return false;
+   _set_stat(&fs, st);
+@@ -20,9 +24,10 @@ static bool search_stat(int base_fd, const char *fn, size_t fnlen, void *data) {
+ int stat(const char *fn, struct stat *st) {
+   memset(st, 0, sizeof(*st));
+ 
++  __wasi_err = 44;
+   if (_search_preopen(fn, st, search_stat))
+     return 0;
+ 
+-  errno = ENOENT;
++  errno = _wasi_errno(__wasi_err);
+   return -1;
+ }
+diff --git a/libsrc/_wasm/unistd/unlink.c b/libsrc/_wasm/unistd/unlink.c
+index 5d8d1efb..cb6df4c4 100644
+--- a/libsrc/_wasm/unistd/unlink.c
++++ b/libsrc/_wasm/unistd/unlink.c
+@@ -5,16 +5,21 @@
+ 
+ #include "_search_preopen.h"
+ 
++extern int __wasi_err;  // ringzero (T194): the real errno
++int _wasi_errno(int e);
++
+ static bool search_unlink(int base_fd, const char *fn, size_t fnlen, void *data) {
+   (void)data;
+   int result = path_unlink_file(base_fd, fn, fnlen);
++  __wasi_err = result;
+   return result == 0;
+ }
+ 
+ int unlink(const char *fn) {
++  __wasi_err = 44;
+   if (_search_preopen(fn, NULL, search_unlink))
+     return 0;
+ 
+-  errno = ENOENT;  // TODO
++  errno = _wasi_errno(__wasi_err);
+   return -1;
+ }
+diff --git a/libsrc/_wasm/wasi.h b/libsrc/_wasm/wasi.h
+index 31ad9bfb..e021ba0e 100644
+--- a/libsrc/_wasm/wasi.h
++++ b/libsrc/_wasm/wasi.h
+@@ -129,3 +129,26 @@ WASI_MODULE int random_get(void *buf, size_t buf_len);
+ 
+ WASI_MODULE int environ_get(char **environ, char *environ_buf);
+ WASI_MODULE int environ_sizes_get(size_t *environ_size, size_t *environ_buf_size);
++
++// ringzero (T194): the rest of what the POSIX layer in _wasm/posix needs
++typedef struct {
++  uint8_t fs_filetype;
++  uint16_t fs_flags;
++  uint64_t fs_rights_base;
++  uint64_t fs_rights_inheriting;
++} Fdstat;
++
++#define FSTFLAGS_ATIM      (1 << 0)
++#define FSTFLAGS_ATIM_NOW  (1 << 1)
++#define FSTFLAGS_MTIM      (1 << 2)
++#define FSTFLAGS_MTIM_NOW  (1 << 3)
++
++WASI_MODULE int fd_fdstat_get(int fd, Fdstat *out);
++WASI_MODULE int fd_readdir(int fd, void *buf, size_t len, uint64_t cookie, size_t *used);
++WASI_MODULE int fd_filestat_set_size(int fd, uint64_t size);
++WASI_MODULE int fd_filestat_set_times(int fd, Timestamp atim, Timestamp mtim, uint16_t fstflags);
++WASI_MODULE int path_filestat_set_times(int fd, int flags, const char *path, size_t path_len, Timestamp atim,
++                                        Timestamp mtim, uint16_t fstflags);
++WASI_MODULE int path_readlink(int fd, const char *path, size_t path_len, char *buf, size_t buf_len, size_t *used);
++WASI_MODULE int fd_sync(int fd);
++WASI_MODULE int poll_oneoff(const void *in, void *out, size_t nsubscriptions, size_t *nevents);
+diff --git a/libsrc/math/pow.c b/libsrc/math/pow.c
+index db840eba..5f415239 100644
+--- a/libsrc/math/pow.c
++++ b/libsrc/math/pow.c
+@@ -2,7 +2,7 @@
+ #include "stdbool.h"
+ 
+ #ifndef __NO_FLONUM
+-double pow(double base, double x) {
++static double pow_series(double base, double x) {
+   bool neg = x < 0;
+   x = fabs(x);
+   unsigned int n = x;  // TODO: Care about overflow
+@@ -22,4 +22,21 @@ double pow(double base, double x) {
+   }
+   return neg ? 1.0 / result : result;
+ }
++
++// ringzero (T185/T194, from the Lua layer): the series above uses log(base), nan for a zero or negative base even
++// with an integral exponent ((-2)^3 must be -8, 0^2 must be 0)
++double pow(double x, double y) {
++  if (y == 0)
++    return 1.0;
++  if (x == 0) {
++    int odd = y == floor(y) && fmod(y, 2.0) != 0;
++    double r = y > 0 ? 0.0 : 1.0 / 0.0;
++    return odd && 1.0 / x < 0 ? -r : r;
++  }
++  if (x < 0 && y == floor(y) && fabs(y) < 9007199254740992.0) {  // integral exponent: the sign comes from its parity
++    double r = pow_series(-x, y);
++    return fmod(y, 2.0) != 0 ? -r : r;
++  }
++  return pow_series(x, y);
++}
+ #endif
 diff --git a/libsrc/stdio/_file.c b/libsrc/stdio/_file.c
-index c2a8779f..36a32a24 100644
+index c2a8779f..009b8d22 100644
 --- a/libsrc/stdio/_file.c
 +++ b/libsrc/stdio/_file.c
 @@ -23,6 +23,9 @@ static void _finit(FILE *fp) {
@@ -50,7 +1077,28 @@ index c2a8779f..36a32a24 100644
      default:
        break;
      }
-@@ -91,7 +94,7 @@ ssize_t _fwrite(void *cookie, const char *buf, size_t size) {
+@@ -53,6 +56,11 @@ ssize_t _fread(void *cookie, char *buf, size_t total) {
+   if (total < fp->rcapa * 3 / 4) {
+     // Read more than requested size and store them to the buffer.
+     ssize_t len = read(fp->fd, fp->rbuf, fp->rcapa);
++    if (len < 0) {  // ringzero (T194): an error, not a huge unsigned buffer size
++      fp->flag |= FF_ERROR;
++      fp->rp = fp->rs = 0;
++      return (uintptr_t)(p - (unsigned char*)buf);
++    }
+     fp->rs = len;
+     size_t n = len < 0 || (size_t)len < total ? (size_t)len : total;
+     fp->rp = n;
+@@ -67,6 +75,8 @@ ssize_t _fread(void *cookie, char *buf, size_t total) {
+   } else {
+     // Read to the given buffer directly.
+     ssize_t len = read(fp->fd, p, total);
++    if (len < 0)
++      fp->flag |= FF_ERROR;
+     if (len >= 0) {
+       p += len;
+       fp->rp = fp->rs = 0;
+@@ -91,7 +101,7 @@ ssize_t _fwrite(void *cookie, const char *buf, size_t size) {
      char c = *buf++;
      fp->wbuf[fp->wp++] = c;
      if (fp->wp >= fp->wcapa ||
@@ -59,15 +1107,28 @@ index c2a8779f..36a32a24 100644
        if ((*fp->flush)(fp) != 0)
          return i;
      }
+@@ -104,8 +114,10 @@ int _fflush(FILE *fp) {
+     unsigned int wp = fp->wp;
+     if (wp > 0) {
+       size_t write_size = write(fp->fd, fp->wbuf, wp);
+-      if (write_size != (size_t)wp)
++      if (write_size != (size_t)wp) {
++        fp->flag |= FF_ERROR;
+         return EOF;
++      }
+       fp->wp = 0;
+     }
+   }
 diff --git a/libsrc/stdio/_file.h b/libsrc/stdio/_file.h
-index fe2a0d2f..cefe7790 100644
+index fe2a0d2f..ce222667 100644
 --- a/libsrc/stdio/_file.h
 +++ b/libsrc/stdio/_file.h
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,8 @@
  #define FF_EOF          (1 << 3)
  #define FF_GROWMEM      (1 << 4)
  #define FF_FIFO         (1 << 5)
 +#define FF_REGULAR      (1 << 6)  // a regular file: fully buffered, not flushed at each newline
++#define FF_ERROR        (1 << 7)  // ringzero (T194): a read or write failed (ferror)
  #define FF_INITIALIZED  (1 << 15)
  
  typedef ssize_t (*cookie_read_function_t)(void *cookie, char *buf, size_t size);
@@ -103,6 +1164,20 @@ index 66685203..ad4f1701 100644
    unsigned char c;
    size_t count = fread(&c, 1, 1, fp);
    return count == 1 ? c : EOF;
+diff --git a/libsrc/stdio/fputs.c b/libsrc/stdio/fputs.c
+index 0189ea17..66a19b48 100644
+--- a/libsrc/stdio/fputs.c
++++ b/libsrc/stdio/fputs.c
+@@ -3,6 +3,7 @@
+ 
+ // Result: Success => positive value, Failure => EOF
+ int fputs(const char *s, FILE *fp) {
+-  size_t result = fwrite(s, 1, strlen(s), fp);
+-  return result != 0 ? result : EOF;
++  size_t len = strlen(s);
++  size_t result = fwrite(s, 1, len, fp);
++  return result == len ? (int)result : EOF;  // ringzero (T194): "" is a success (was EOF)
+ }
 diff --git a/libsrc/stdio/fread.c b/libsrc/stdio/fread.c
 index 67e0876d..453518e6 100644
 --- a/libsrc/stdio/fread.c
@@ -125,10 +1200,72 @@ index 67e0876d..453518e6 100644
 +  return size > 0 ? (got + result) / size : 0;
  }
 diff --git a/libsrc/stdio/vfprintf.c b/libsrc/stdio/vfprintf.c
-index e40bbea7..dd51d8c3 100644
+index e40bbea7..5f8755e0 100644
 --- a/libsrc/stdio/vfprintf.c
 +++ b/libsrc/stdio/vfprintf.c
-@@ -177,6 +177,50 @@ static char *put_fixed(char *p, long double x, int prec, bool alt) {
+@@ -38,25 +38,6 @@ static void putpadding(FILE *fp, int m, char padding) {
+   } while (m > 0);
+ }
+ 
+-static int snprintullong(FILE *fp, unsigned long long x, int base, const char *digits, int order,
+-                         int padding) {
+-  char buf[32];
+-  STATIC_ASSERT(sizeof(buf) >= (sizeof(long long) * CHAR_BIT + 2) / 3);
+-  unsigned int i = 0, o = 0;
+-
+-  do {
+-    buf[sizeof(buf) - (++i)] = digits[x % base];
+-    x /= base;
+-  } while (x != 0);
+-
+-  if (i < (unsigned int)order) {
+-    unsigned int d = (unsigned int)order - i;
+-    putpadding(fp, d, padding);
+-    o += d;
+-  }
+-  return o + fwrite(&buf[sizeof(buf) - i], 1, i, fp);
+-}
+-
+ static char *snprintullong2(char *bufend, unsigned long long x, int base, const char *digits) {
+   char *p = bufend;
+   *(--p) = '\0';
+@@ -67,11 +48,11 @@ static char *snprintullong2(char *bufend, unsigned long long x, int base, const
+   return p;
+ }
+ 
+-static int snprintstr(FILE *fp, const char *s, int order, int suborder, bool leftalign,
++// ringzero (T194): maxlen is a %s precision, -1 for none (it was the precision of every conversion, so %.2d cut
++// digits, and 0 meant none, so %.0s printed the whole string)
++static int snprintstr(FILE *fp, const char *s, int order, int maxlen, bool leftalign,
+                       char padding) {
+-  size_t len = strlen(s);
+-  if (suborder > 0)
+-    len = MIN(len, (unsigned int)suborder);
++  size_t len = maxlen >= 0 ? strnlen(s, maxlen) : strlen(s);
+   if (order <= 0 || len >= (unsigned int)order) {
+     putnstr(fp, len, s);
+     return len;
+@@ -87,19 +68,6 @@ static int snprintstr(FILE *fp, const char *s, int order, int suborder, bool lef
+   }
+ }
+ 
+-static int sprintsign(FILE *fp, bool negative, bool force, int *porder) {
+-  int o = 0;
+-  if (negative) {
+-    _fputc('-', fp);
+-    ++o;
+-  } else if (force) {
+-    _fputc('+', fp);
+-    ++o;
+-  }
+-  if (*porder > 1 && o > 0)
+-    *porder -= o;
+-  return o;
+-}
+ 
+ #ifndef __NO_FLONUM
+ #include "math.h"  // isfinite, signbit
+@@ -177,6 +145,50 @@ static char *put_fixed(char *p, long double x, int prec, bool alt) {
    return p;
  }
  
@@ -179,7 +1316,7 @@ index e40bbea7..dd51d8c3 100644
  // Splits x > 0 into m * 10^e with 1 <= m < 10.
  static int decimal_exponent(long double *px) {
    static const long double kPowers[] = {
-@@ -249,7 +293,7 @@ static char *strip_zeros(char *start, char *p) {
+@@ -249,7 +261,7 @@ static char *strip_zeros(char *start, char *p) {
  
  static int printflonum(FILE *fp, long double x, int conv, int width, int prec, bool sign,
                         bool leftalign, char padding, bool alt) {
@@ -188,7 +1325,7 @@ index e40bbea7..dd51d8c3 100644
    char *p = body;
    bool upper = conv == 'F' || conv == 'E' || conv == 'G';
    bool neg = signbit(x);
-@@ -294,7 +338,7 @@ static int printflonum(FILE *fp, long double x, int conv, int width, int prec, b
+@@ -294,7 +306,7 @@ static int printflonum(FILE *fp, long double x, int conv, int width, int prec, b
          p = strip_zeros(digits, p);
      }
    } else if (x >= 1e18) {
@@ -197,6 +1334,200 @@ index e40bbea7..dd51d8c3 100644
    } else {
      p = put_fixed(p, x, prec < 0 ? 6 : prec, alt);
    }
+@@ -337,7 +349,7 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+     char padding = ' ';
+     int order = 0, suborder = 0;
+     bool has_prec = false, alt = false;
+-    bool sign = false;
++    bool sign = false, space = false;  // ringzero (T194): ' ' flag
+     bool leftalign = false;
+     bool sizez = false;
+     int nlong = 0;
+@@ -345,6 +357,7 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+ 
+     for (;;) {
+       if (c == '+') sign = true;
++      else if (c == ' ') space = true;
+       else if (c == '-') leftalign = true;
+       else if (c == '#') alt = true;
+       else break;
+@@ -360,6 +373,10 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+         order = order * 10 + (c - '0');
+     } else if (c == '*') {
+       order = va_arg(ap, int);
++      if (order < 0) {  // ringzero (T194): a negative width is '-' and the width
++        leftalign = true;
++        order = -order;
++      }
+       c = fmt[++i];
+     }
+     if (c == '.') {
+@@ -371,6 +388,10 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+         } while (isdigit(c = fmt[++i]));
+       } else if (c == '*') {
+         suborder = va_arg(ap, int);
++        if (suborder < 0) {  // ringzero (T194): a negative precision is none
++          suborder = 0;
++          has_prec = false;
++        }
+         c = fmt[++i];
+       }
+     }
+@@ -385,6 +406,19 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+     } else if (c == 'z') {
+       sizez = true;
+       c = fmt[++i];
++    } else if (c == 'h') {  // ringzero (T194): h, hh, j, t (the argument is converted after va_arg)
++      nlong = -1;
++      c = fmt[++i];
++      if (c == 'h') {
++        nlong = -2;
++        c = fmt[++i];
++      }
++    } else if (c == 'j') {
++      nlong = 2;
++      c = fmt[++i];
++    } else if (c == 't') {
++      nlong = 1;
++      c = fmt[++i];
+     }
+ 
+     switch (c) {
+@@ -395,6 +429,8 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+           x = va_arg(ap, ssize_t);
+         } else {
+           switch (nlong) {
++          case -2: x = (signed char)va_arg(ap, int); break;
++          case -1: x = (short)va_arg(ap, int); break;
+           case 0:  x = va_arg(ap, int); break;
+           case 1:  x = va_arg(ap, long); break;
+           default: x = va_arg(ap, long long); break;  // case 2:
+@@ -402,14 +438,26 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+         }
+         bool negative = x < 0;
+         unsigned long long ux = negative ? -x : x;
+-        if (negative || order > 0 || sign)
+-          o += sprintsign(fp, negative, sign, &order);
++        // ringzero (T194): the precision (minimum digits), the ' ' flag, and the sign after space padding
++        // ("%+4d" is "  +2"; with '0' padding the sign comes first: "+002")
+         char *p = snprintullong2(bufend, ux, 10, kHexDigits);
+-        if (suborder > order) {
+-          order = suborder;
+-          padding = '0';
++        if (has_prec) {
++          padding = ' ';
++          if (suborder == 0 && ux == 0)
++            p = bufend - 1;
++          while ((int)(bufend - 1 - p) < suborder && p > buf + 2)
++            *(--p) = '0';
+         }
+-        o += snprintstr(fp, p, order, suborder, leftalign, padding);
++        char sc = negative ? '-' : sign ? '+' : space ? ' ' : '\0';
++        if (sc != '\0' && padding == '0' && !leftalign) {
++          _fputc(sc, fp);
++          ++o;
++          if (order > 0)
++            --order;
++        } else if (sc != '\0') {
++          *(--p) = sc;
++        }
++        o += snprintstr(fp, p, order, -1, leftalign, leftalign ? ' ' : padding);
+       }
+       break;
+     case 'u':
+@@ -419,6 +467,8 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+           x = va_arg(ap, size_t);
+         } else {
+           switch (nlong) {
++          case -2: x = (unsigned char)va_arg(ap, unsigned int); break;
++          case -1: x = (unsigned short)va_arg(ap, unsigned int); break;
+           case 0:  x = va_arg(ap, unsigned int); break;
+           case 1:  x = va_arg(ap, unsigned long); break;
+           default: x = va_arg(ap, unsigned long long); break;  // case 2:
+@@ -427,7 +477,7 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+         char *p = snprintullong2(bufend, x, 10, kHexDigits);
+         if (sign)
+           *(--p) = '+';
+-        o += snprintstr(fp, p, order, suborder, leftalign, padding);
++        o += snprintstr(fp, p, order, -1, leftalign, padding);
+       }
+       break;
+     case 'x': case 'X': case 'o':
+@@ -439,12 +489,31 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+           x = va_arg(ap, size_t);
+         } else {
+           switch (nlong) {
++          case -2: x = (unsigned char)va_arg(ap, unsigned int); break;
++          case -1: x = (unsigned short)va_arg(ap, unsigned int); break;
+           case 0:  x = va_arg(ap, unsigned int); break;
+           case 1:  x = va_arg(ap, unsigned long); break;
+           default: x = va_arg(ap, unsigned long long); break;  // case 2:
+           }
+         }
+-        o += snprintullong(fp, x, base, digits, order, padding);
++        // ringzero (T194): precision, '#' and '-' (snprintullong had only the width)
++        char *p = snprintullong2(bufend, x, base, digits);
++        if (has_prec) {
++          padding = ' ';
++          if (suborder == 0 && x == 0)
++            p = bufend - 1;
++          while ((int)(bufend - 1 - p) < suborder && p > buf + 2)
++            *(--p) = '0';
++        }
++        if (alt && x != 0) {
++          if (base == 16) {
++            *(--p) = c;
++            *(--p) = '0';
++          } else if (*p != '0') {
++            *(--p) = '0';
++          }
++        }
++        o += snprintstr(fp, p, order, -1, leftalign, padding);
+       }
+       break;
+     case 'p':
+@@ -454,7 +523,7 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+         p -= 2;
+         p[0] = '0';
+         p[1] = 'x';
+-        o += snprintstr(fp, p, order, suborder, leftalign, padding);
++        o += snprintstr(fp, p, order, -1, leftalign, padding);
+       }
+       break;
+     case 's':
+@@ -462,7 +531,7 @@ int vfprintf(FILE *fp, const char *fmt_, va_list ap) {
+         const char *s = va_arg(ap, const char*);
+         if (s == NULL)
+           s = "(null)";
+-        o += snprintstr(fp, s, order, suborder, leftalign, ' ');
++        o += snprintstr(fp, s, order, has_prec ? suborder : -1, leftalign, ' ');
+       }
+       break;
+     case 'c':
+diff --git a/libsrc/stdlib/_strtoull_sub.c b/libsrc/stdlib/_strtoull_sub.c
+index 016c4185..c2668594 100644
+--- a/libsrc/stdlib/_strtoull_sub.c
++++ b/libsrc/stdlib/_strtoull_sub.c
+@@ -1,6 +1,18 @@
+-#include "ctype.h"  // isspace, tolower
++#include "ctype.h"  // isspace, isxdigit, tolower
+ 
+ unsigned long long _strtoull_sub(const char *p, char **pp, int base, unsigned long long max) {
++  // ringzero (T194): base 0 (0x hex, 0 octal, else decimal) and the 0x prefix of base 16; was a division by 0
++  if ((base == 0 || base == 16) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X') && isxdigit((unsigned char)p[2])) {
++    p += 2;
++    base = 16;
++  } else if (base == 0) {
++    base = p[0] == '0' ? 8 : 10;
++  }
++  if (base < 2 || base > 36) {
++    if (pp != 0)
++      *pp = (char*)p;
++    return 0;
++  }
+   char digimax = '0' + (base <= 10 ? base : 10);
+   char hexmax = 'a' - 10 + base;
+   unsigned long long premax = max / base;
 diff --git a/libsrc/stdlib/calloc.c b/libsrc/stdlib/calloc.c
 index 5b532447..87f99a22 100644
 --- a/libsrc/stdlib/calloc.c
@@ -233,12 +1564,43 @@ index 898482eb..2974287f 100644
  
 -static Header base = {.s={.ptr=&base, .size=0}};
 -static Header *freep = &base;
--
--void free(void *ap) {
++static size_t class_size(int c) {
++  return (size_t)((c & 1) ? 24 : 16) << (c >> 1);
++}
++
++static int size_class(size_t n) {
++  if (n > ((size_t)-1 >> 2))
++    return -1;
++  n += sizeof(Header);
++  int c = 0;
++  while (class_size(c) < n)
++    if (++c >= NCLASS)
++      return -1;
++  return c;
++}
++
++void *malloc(size_t n) {
++  int c = size_class(n);
++  if (c < 0)
++    return NULL;
++  Header *h = free_list[c];
++  if (h != NULL) {
++    free_list[c] = h->s.ptr;
++  } else {
++    h = sbrk(class_size(c));
++    if (h == (void*)-1)
++      return NULL;
++  }
++  h->s.size = c;
++  return h + 1;
++}
+ 
+ void free(void *ap) {
 -  Header *bp, *p;
 -
 -  if (ap == 0)
--    return;
++  if (ap == NULL)
+     return;
 -
 -  bp = (Header*)ap - 1;
 -  for (p = freep; !(bp > p && bp < p->s.ptr); p = p->s.ptr)
@@ -255,25 +1617,16 @@ index 898482eb..2974287f 100644
 -  } else
 -    p->s.ptr = bp;
 -  freep = p;
-+static size_t class_size(int c) {
-+  return (size_t)((c & 1) ? 24 : 16) << (c >> 1);
++  Header *h = (Header*)ap - 1;
++  h->s.ptr = free_list[h->s.size];
++  free_list[h->s.size] = h;
  }
  
 -static Header *morecore(size_t nu) {
 -  size_t size;
 -  char *p;
 -  Header *hp;
-+static int size_class(size_t n) {
-+  if (n > ((size_t)-1 >> 2))
-+    return -1;
-+  n += sizeof(Header);
-+  int c = 0;
-+  while (class_size(c) < n)
-+    if (++c >= NCLASS)
-+      return -1;
-+  return c;
-+}
- 
+-
 -  size = (nu * sizeof(Header) + (PAGESIZE - 1)) & -PAGESIZE;
 -  p = sbrk(size);
 -  if (p == (char*)-1)
@@ -282,33 +1635,12 @@ index 898482eb..2974287f 100644
 -  hp->s.size = size / sizeof(Header);
 -  free((void*)(hp + 1));
 -  return freep;
-+void *malloc(size_t n) {
-+  int c = size_class(n);
-+  if (c < 0)
-+    return NULL;
-+  Header *h = free_list[c];
-+  if (h != NULL) {
-+    free_list[c] = h->s.ptr;
-+  } else {
-+    h = sbrk(class_size(c));
-+    if (h == (void*)-1)
-+      return NULL;
-+  }
-+  h->s.size = c;
-+  return h + 1;
- }
- 
+-}
+-
 -void *malloc(size_t nbytes) {
 -  Header *p, *prevp;
 -  size_t nunits;
-+void free(void *ap) {
-+  if (ap == NULL)
-+    return;
-+  Header *h = (Header*)ap - 1;
-+  h->s.ptr = free_list[h->s.size];
-+  free_list[h->s.size] = h;
-+}
- 
+-
 -  nunits = (nbytes + sizeof(Header) - 1) / sizeof(Header) + 1;
 -  prevp = freep;
 -  for (p = prevp->s.ptr; ; prevp = p, p = p->s.ptr) {
@@ -332,7 +1664,7 @@ index 898482eb..2974287f 100644
 +  if (n == 0) {
 +    free(ap);
 +    return NULL;
-+  }
+   }
 +  size_t have = class_size(((Header*)ap - 1)->s.size) - sizeof(Header);
 +  if (n <= have)
 +    return ap;
@@ -340,7 +1672,7 @@ index 898482eb..2974287f 100644
 +  if (p != NULL) {
 +    memcpy(p, ap, have);
 +    free(ap);
-   }
++  }
 +  return p;
  }
 diff --git a/libsrc/stdlib/realloc.c b/libsrc/stdlib/realloc.c

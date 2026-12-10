@@ -1,0 +1,15 @@
+--- a/ed.c
++++ b/ed.c
+@@ -934,8 +934,10 @@
+ 		if (pflag == 'n')
+ 			printf("%d\t", i);
+ 		for (s = gettxt(i); (c = *s) != '\n'; ++s) {
+-			if (pflag != 'l')
+-				goto print_char;
++			if (pflag != 'l') {  /* XCC's wcc: no goto from outside into a switch */
++				putchar(c);
++				continue;
++			}
+ 			switch (c) {
+ 			case '$':
+ 				str = "\\$";

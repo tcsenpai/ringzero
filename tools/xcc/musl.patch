@@ -1,0 +1,101 @@
+--- a/libsrc/_wasm/musl/regexec.c	2026-12-10 09:31:20
++++ b/libsrc/_wasm/musl/regexec.c	2026-12-10 09:31:20
+@@ -678,7 +678,10 @@
+ 	}
+     }
+ 
+- retry:
++  /* ringzero (T194): XCC's wcc compiles a goto only when it jumps forward out of blocks, so the backward
++     "goto retry" and the "goto backtrack" into the loop below are an outer loop and a flag */
++  for (;;) {
++  int do_bt, again = 0;
+   {
+     int i;
+     for (i = 0; i < tnfa->num_tags; i++)
+@@ -734,14 +737,15 @@
+       tags[*next_tags] = pos;
+ 
+ 
+-  if (state == NULL)
+-    goto backtrack;
++  do_bt = state == NULL;
+ 
+   while (1)
+     {
+       tre_tnfa_transition_t *next_state;
+       int empty_br_match;
+ 
++      if (!do_bt) {
++
+       if (state == tnfa->final)
+ 	{
+ 	  if (match_eo < pos
+@@ -759,7 +763,7 @@
+ 	    }
+ 	  /* Our TNFAs never have transitions leaving from the final state,
+ 	     so we jump right to backtracking. */
+-	  goto backtrack;
++	  do_bt = 1; continue;
+ 	}
+ 
+       /* Go to the next character in the input string. */
+@@ -793,7 +797,7 @@
+ 		empty_br_match = 1;
+ 	      if (empty_br_match && states_seen[trans_i->state_id])
+ 		{
+-		  goto backtrack;
++		  do_bt = 1; continue;
+ 		}
+ 
+ 	      states_seen[trans_i->state_id] = empty_br_match;
+@@ -806,14 +810,14 @@
+ 	    }
+ 	  else
+ 	    {
+-	      goto backtrack;
++	      do_bt = 1; continue;
+ 	    }
+ 	}
+       else
+ 	{
+ 	  /* Check for end of string. */
+ 	  if (next_c == L'\0')
+-		goto backtrack;
++		{ do_bt = 1; continue; }
+ 
+ 	  /* Read the next character. */
+ 	  GET_NEXT_WCHAR();
+@@ -868,10 +872,11 @@
+ 	  if (next_tags)
+ 	    while (*next_tags >= 0)
+ 	      tags[*next_tags++] = pos;
++	  continue;
+ 	}
+-      else
++      }
+ 	{
+-	backtrack:
++	  do_bt = 0;
+ 	  /* A matching transition was not found.  Try to backtrack. */
+ 	  if (stack->prev)
+ 	    {
+@@ -895,7 +900,8 @@
+ 	      mbstate = mbstate_start;
+ #endif /* TRE_MBSTATE */
+ 	      str_byte = str_byte_start;
+-	      goto retry;
++	      again = 1;
++	      break;
+ 	    }
+ 	  else
+ 	    {
+@@ -903,6 +909,9 @@
+ 	    }
+ 	}
+     }
++  if (!again)
++    break;
++  }
+ 
+   ret = match_eo >= 0 ? REG_OK : REG_NOMATCH;
+   *match_end_ofs = match_eo;

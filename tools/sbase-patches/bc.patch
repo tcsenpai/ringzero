@@ -1,0 +1,18 @@
+--- a/bc.y
++++ b/bc.y
+@@ -294,8 +294,13 @@
+ 	room = BUFSIZ;
+ 	for (s = buff; *fmt; s += len) {
+ 		len = 1;
+-		if ((c = *fmt++) != '%')
+-			goto append;
++		if ((c = *fmt++) != '%') {  /* XCC's wcc: no goto from outside into a switch */
++			if (room <= 1)
++				goto err;
++			*s = c;
++			room -= len;
++			continue;
++		}
+ 
+ 		switch (*fmt++) {
+ 		case 'd':
