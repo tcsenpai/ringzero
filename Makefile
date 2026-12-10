@@ -69,7 +69,7 @@ ISO    := $(BUILD)/ringzero.iso
 QEMU   := qemu-system-x86_64 -enable-kvm -cpu host -M q35 -m $(GUEST_MEM) -smp 8 \
           -cdrom $(ISO) -boot d -serial stdio -display $(QEMU_DISPLAY) -no-reboot $(call DRIVE,$(DISK)) $(NET)
 
-.PHONY: kernel upy iso model disk wasm-apps xcc cwasm lua-src beta run-bios run-uefi run-remote run-local clean
+.PHONY: kernel upy iso model disk wasm-apps xcc sbase cwasm lua-src beta run-bios run-uefi run-remote run-local clean
 .DELETE_ON_ERROR:
 
 # Qwen3.5-2B -> $(MODEL) and Qwen3-Embedding-0.6B -> $(EMBED) from Hugging Face, each skipped when the .asmbin
@@ -215,12 +215,22 @@ xcc: $(DISK)
 	mcopy -o -s -i $(DISK) $(XCC_DIR)/root/bin $(XCC_DIR)/root/usr ::/
 	$(CWASM_DISK)
 
+# T194: suckless sbase's tools that coreutils lacks (grep, sed, find, ed, tar, ...), built by wcc (tools/sbase.sh,
+# needs make xcc first: it uses XCC_DIR's wcc and libc), one /bin/NAME.wasm each. docs/research/SBASE.md
+SBASE_DIR ?= $(BUILD)/sbase
+sbase: $(DISK)
+	@if pgrep -f "file=$(DISK),[i]f=none" >/dev/null; then echo "refusing: a guest has $(DISK) open"; exit 1; fi
+	tools/sbase.sh $(SBASE_DIR) $(XCC_DIR)
+	for d in bin usr usr/share usr/share/licenses; do mmd -i $(DISK) ::/$$d 2>/dev/null || true; done
+	mcopy -o -s -i $(DISK) $(SBASE_DIR)/root/bin $(SBASE_DIR)/root/usr ::/
+	$(CWASM_DISK)
+
 # T190: every built /bin app (WASM_DIR) and cc.wasm (XCC_DIR), plus CWASM_EXTRA (test programs), precompiled to
 # CWASM_DIR with the manifest the kernel build pins (tools/cwasm.sh). make wasm-apps and make xcc run it and copy the
 # .cwasm files to /var/lib/ringzero/cwasm on the disk; rebuild the ISO after them.
 CWASM_EXTRA ?=
 cwasm:
-	tools/cwasm.sh $(CWASM_DIR) $(wildcard $(WASM_DIR)/*.wasm $(XCC_DIR)/root/bin/cc.wasm) $(CWASM_EXTRA)
+	tools/cwasm.sh $(CWASM_DIR) $(wildcard $(WASM_DIR)/*.wasm $(XCC_DIR)/root/bin/cc.wasm $(SBASE_DIR)/root/bin/*.wasm) $(CWASM_EXTRA)
 ifeq ($(WASMTIME),1)
 CWASM_DISK = $(MAKE) cwasm && for d in var var/lib var/lib/ringzero var/lib/ringzero/cwasm; do mmd -i $(DISK) ::/$$d 2>/dev/null || true; done && \
 	mcopy -o -i $(DISK) $(CWASM_DIR)/*.cwasm ::/var/lib/ringzero/cwasm/
@@ -236,7 +246,7 @@ lua-src: $(DISK)
 	mcopy -o -s -i $(DISK) $(LUA_DIR)/root/usr/src/lua ::/usr/src/
 
 # T34 beta (docs/BETA.md): both ISOs (4B q4, the recommended edition, and the default 2B q8) and one fresh data disk
-# with the M8 apps, /demo and the C compiler (make xcc) in build/beta, plus SHA256SUMS. SOURCE_DATE_EPOCH (default: the last commit's time)
+# with the M8 apps, /demo, the C compiler (make xcc) and the sbase tools (make sbase) in build/beta, plus SHA256SUMS. SOURCE_DATE_EPOCH (default: the last commit's time)
 # fixes every timestamp xorriso (--set_all_file_dates), mkfs.vfat (--invariant: fixed volume id) and mtools write and
 # the ISO's MBR disk id, so a second run on the
 # same tree and inputs gives the same bytes. Needs the models (make model, both editions) and KVM (manual vectors;
@@ -254,6 +264,7 @@ beta:
 	@# T190: the disk first, so the kernels pin the .cwasm files it carries
 	$(MAKE) wasm-apps DISK=$(BETA)/disk.img
 	$(MAKE) xcc DISK=$(BETA)/disk.img
+	$(MAKE) sbase DISK=$(BETA)/disk.img
 	$(MAKE) iso MODEL=2b QUANT=q8 MODEL_FILE=$(BETA_2B) ISO=$(BETA)/ringzero-beta-2b-q8.iso
 	$(MAKE) iso MODEL=4b QUANT=q4 MODEL_FILE=$(BETA_4B) ISO=$(BETA)/ringzero-beta-4b-q4.iso
 	cd $(BETA) && sha256sum ringzero-beta-4b-q4.iso ringzero-beta-2b-q8.iso disk.img | tee SHA256SUMS

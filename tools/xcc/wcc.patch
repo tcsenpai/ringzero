@@ -1,0 +1,507 @@
+diff --git a/src/cc/frontend/ast.h b/src/cc/frontend/ast.h
+index d40a42e9..b9375289 100644
+--- a/src/cc/frontend/ast.h
++++ b/src/cc/frontend/ast.h
+@@ -442,6 +442,7 @@ typedef struct Stmt {
+     struct {
+       Vector *stmts;
+       const Name *label;
++      bool loop;  // ringzero (T194): a wasm loop starting at the label, for backward gotos
+     } block_for_label;
+ #endif
+   };
+@@ -492,6 +493,13 @@ typedef struct GotoLabel {
+ #if XCC_TARGET_ARCH == XCC_ARCH_WASM
+   // gen_wasm
+   int depth;
++  // ringzero (T194): backward gotos and labels at a case
++  int loop_depth;          // the loop whose start is the label
++  int in_loop;             // >0 while generating that loop's body
++  struct Stmt *fwd_block;  // the block ending at the label (forward gotos), or NULL
++  struct Stmt *loop_block; // the loop starting at the label (backward gotos), or NULL
++  struct Stmt *case_stmt;  // `case X: label:`, or NULL
++  Expr *set_state;         // with a dispatch loop: goto_state = this label's segment
+ #endif
+ } GotoLabel;
+ 
+diff --git a/src/wcc/gen_wasm.c b/src/wcc/gen_wasm.c
+index 6e0245b4..e8ea2636 100644
+--- a/src/wcc/gen_wasm.c
++++ b/src/wcc/gen_wasm.c
+@@ -212,6 +212,43 @@ static void gen_switch_dispatching(Stmt *stmt, Expr *value, Vector *cases, int d
+   }
+ }
+ 
++static bool is_segment_label(Stmt *s) {
++  if (s->kind != ST_LABEL)
++    return false;
++  GotoLabel *goto_label = table_get(curfunc->label_table, s->token->ident);
++  return goto_label != NULL && goto_label->case_stmt == s;
++}
++
++// ringzero (T194): with labels in the switch's body (traverse_label), the blocks follow the body's order: each case
++// (with the cases it falls into) and each such label gets one. Returns the block count, or -1 without such labels.
++static int number_segments(Stmt *stmt, Vector *labels) {
++  Stmt *body = stmt->switch_.body;
++  if (body->kind != ST_BLOCK)
++    return -1;
++  Vector *stmts = body->block.stmts;
++  bool any = false;
++  for (int i = 0; i < stmts->len; ++i)
++    any |= is_segment_label(stmts->data[i]);
++  if (!any)
++    return -1;
++  int index = 0, ncases = 0;
++  for (int i = 0; i < stmts->len; ++i) {
++    Stmt *s = stmts->data[i];
++    if (s->kind == ST_CASE) {
++      for (Stmt *c = s; c != NULL && c->kind == ST_CASE; c = c->case_.stmt, ++ncases)
++        c->case_.block_index = c == s ? index : ~index;
++      ++index;
++    } else if (is_segment_label(s)) {
++      GotoLabel *goto_label = table_get(curfunc->label_table, s->token->ident);
++      goto_label->depth = index++;  // made a depth by gen_switch
++      vec_push(labels, goto_label);
++    }
++  }
++  if (ncases != stmt->switch_.cases->len)
++    error("a label in a switch with a case inside a nested block is not supported");
++  return index;
++}
++
+ static void gen_switch(Stmt *stmt) {
+   int save_depth = break_depth;
+   break_depth = cur_depth;
+@@ -220,15 +257,23 @@ static void gen_switch(Stmt *stmt) {
+     Vector *cases = stmt->switch_.cases;
+     squash_cases(cases);
+     int case_count = cases->len;
+-    int block_count = 0;
+-    for (int i = 0; i < case_count; ++i) {
+-      Stmt *c = cases->data[i];
+-      if (c->case_.block_index >= 0) {
+-        ADD_CODE(OP_BLOCK, WT_VOID);
+-        ++block_count;
++    Vector *labels = new_vector();
++    int block_count = number_segments(stmt, labels);
++    if (block_count < 0) {
++      block_count = 0;
++      for (int i = 0; i < case_count; ++i) {
++        Stmt *c = cases->data[i];
++        if (c->case_.block_index >= 0)
++          ++block_count;
+       }
+     }
++    for (int i = 0; i < block_count; ++i)
++      ADD_CODE(OP_BLOCK, WT_VOID);
+     cur_depth += block_count + 1;
++    for (int i = 0; i < labels->len; ++i) {
++      GotoLabel *goto_label = labels->data[i];
++      goto_label->depth = cur_depth - 1 - goto_label->depth;
++    }
+ 
+     Expr *value = stmt->switch_.value;
+     if (value->kind == EX_COMMA) {
+@@ -241,6 +286,18 @@ static void gen_switch(Stmt *stmt) {
+ 
+     gen_switch_dispatching(stmt, value, cases, block_count);
+ 
++    // ringzero (T194): `case X: label:` is the start of that case: a goto from before it branches to the
++    // block the dispatch above uses for it
++    for (int i = 0; i < case_count; ++i) {
++      Stmt *c = cases->data[i];
++      int index = c->case_.block_index < 0 ? ~c->case_.block_index : c->case_.block_index;
++      for (Stmt *s = c->case_.stmt; s != NULL && s->kind == ST_LABEL; s = s->label.stmt) {
++        GotoLabel *goto_label = table_get(curfunc->label_table, s->token->ident);
++        assert(goto_label != NULL);
++        goto_label->depth = cur_depth - 1 - index;
++      }
++    }
++
+     // Body.
+     gen_stmt(stmt->switch_.body, false);
+   } ADD_CODE(OP_END);
+@@ -371,12 +428,53 @@ static void gen_continue(void) {
+   ADD_ULEB128(cur_depth - continue_depth - 1);
+ }
+ 
++static int dispatch_depth;  // ringzero (T194): the dispatch loop of the current function (traverse.c)
++
++static void gen_dispatch_body(Stmt *stmt) {
++  FuncExtra *extra = curfunc->extra;
++  Vector *stmts = stmt->block.stmts;
++  int nseg = 1;
++  for (int i = 0; i < stmts->len; ++i)
++    nseg += ((Stmt*)stmts->data[i])->kind == ST_LABEL;
++  gen_expr(extra->goto_state_init, false);
++  dispatch_depth = cur_depth;
++  ADD_CODE(OP_LOOP, WT_VOID);
++  ++cur_depth;
++  for (int i = 0; i < nseg; ++i)
++    ADD_CODE(OP_BLOCK, WT_VOID);
++  cur_depth += nseg;
++  gen_expr(extra->goto_state, true);
++  ADD_CODE(OP_BR_TABLE);
++  ADD_ULEB128(nseg);
++  for (int i = 0; i < nseg; ++i)
++    ADD_ULEB128(i);  // segment i starts after the end of the i-th innermost block
++  ADD_ULEB128(nseg - 1);
++  ADD_CODE(OP_END);
++  --cur_depth;
++  for (int i = 0; i < stmts->len; ++i) {
++    Stmt *s = stmts->data[i];
++    if (s->kind == ST_LABEL) {
++      ADD_CODE(OP_END);
++      --cur_depth;
++      s = s->label.stmt;
++    }
++    gen_stmt(s, false);
++  }
++  ADD_CODE(OP_END);
++  --cur_depth;
++  if (curfunc->type->func.ret->kind != TY_VOID)
++    ADD_CODE(OP_UNREACHABLE);  // the returns above are real returns
++}
++
+ static void gen_block(Stmt *stmt, bool is_last) {
+   // AST may moved, so code generation traversal may differ from lexical scope chain.
+   Scope *bak_curscope = curscope;
+   if (stmt->block.scope != NULL)
+     curscope = stmt->block.scope;
+-  gen_stmts(stmt->block.stmts, is_last);
++  if (stmt == curfunc->body_block && curfunc->extra != NULL && ((FuncExtra*)curfunc->extra)->goto_state != NULL)
++    gen_dispatch_body(stmt);
++  else
++    gen_stmts(stmt->block.stmts, is_last);
+   if (stmt->block.scope != NULL)
+     curscope = bak_curscope;
+ }
+@@ -516,6 +614,17 @@ static void gen_block_for_label(Stmt *stmt, bool is_last) {
+   assert(curfunc->label_table != NULL);
+   GotoLabel *goto_label = table_get(curfunc->label_table, stmt->block_for_label.label);
+   assert(goto_label != NULL);
++  if (stmt->block_for_label.loop) {  // ringzero (T194): backward gotos branch to the start of this loop
++    goto_label->loop_depth = cur_depth;
++    ++cur_depth;
++    ++goto_label->in_loop;
++    ADD_CODE(OP_LOOP, WT_VOID); {
++      gen_stmts(stmt->block_for_label.stmts, false);  // a return in a loop is a real return
++    } ADD_CODE(OP_END);
++    --goto_label->in_loop;
++    --cur_depth;
++    return;
++  }
+   goto_label->depth = cur_depth;
+ 
+   ++cur_depth;
+@@ -530,9 +639,16 @@ static void gen_goto(Stmt *stmt) {
+   assert(curfunc->label_table != NULL);
+   GotoLabel *goto_label = table_get(curfunc->label_table, stmt->goto_.label->ident);
+   assert(goto_label != NULL);
+-  assert(cur_depth > goto_label->depth);
++  if (goto_label->set_state != NULL) {  // ringzero (T194): through the dispatch loop
++    gen_expr(goto_label->set_state, false);
++    ADD_CODE(OP_BR);
++    ADD_ULEB128(cur_depth - dispatch_depth - 1);
++    return;
++  }
++  int depth = goto_label->in_loop > 0 ? goto_label->loop_depth : goto_label->depth;
++  assert(cur_depth > depth);
+   ADD_CODE(OP_BR);
+-  ADD_ULEB128(cur_depth - goto_label->depth - 1);
++  ADD_ULEB128(cur_depth - depth - 1);
+ }
+ 
+ void gen_stmt(Stmt *stmt, bool is_last) {
+@@ -552,7 +668,13 @@ void gen_stmt(Stmt *stmt, bool is_last) {
+   case ST_FOR:  gen_for(stmt); break;
+   case ST_BREAK:  gen_break(); break;
+   case ST_CONTINUE:  gen_continue(); break;
+-  case ST_LABEL: gen_stmt(stmt->label.stmt, is_last); break;
++  case ST_LABEL:
++    if (curfunc->label_table != NULL && is_segment_label(stmt)) {  // ringzero (T194): ends its block, as a case
++      ADD_CODE(OP_END);
++      --cur_depth;
++    }
++    gen_stmt(stmt->label.stmt, is_last);
++    break;
+   case ST_VARDECL:  gen_vardecl(stmt->vardecl); break;
+   case ST_ASM:  gen_asm(stmt); break;
+   case ST_BLOCK_FOR_LABEL: gen_block_for_label(stmt, is_last); break;
+diff --git a/src/wcc/traverse.c b/src/wcc/traverse.c
+index fad418a6..9541da1a 100644
+--- a/src/wcc/traverse.c
++++ b/src/wcc/traverse.c
+@@ -628,16 +628,51 @@ static inline bool is_just_after(Stmt *label, Stmt *block) {
+          stmts->len > 1 && stmts->data[1] == label;
+ }
+ 
++// ringzero (T194): a goto compiles when it is inside the block that ends at its label (forward), inside the
++// loop that starts at its label (backward), or before its label in the switch when the label is at a case
++static bool is_before(const Token *a, const Token *b) {
++  if (a == NULL || b == NULL || a->line == NULL || b->line == NULL || a->line->filename != b->line->filename)
++    return false;
++  return a->line->lineno < b->line->lineno || (a->line == b->line && a->begin < b->begin);
++}
++
++static bool goto_dispatch;  // the function being traversed uses a dispatch loop for its gotos
++
+ static void traverse_goto(Stmt *stmt) {
++  if (goto_dispatch)
++    return;  // every goto works: its label is in the function's body, a segment of the dispatch loop
+   GotoLabel *goto_label = table_get(curfunc->label_table, stmt->goto_.label->ident);
+   assert(goto_label != NULL);
+   Stmt *label = goto_label->label_stmt;
+   assert(label != NULL);
+ 
+-  Stmt *block = is_ancestor(label->parent, stmt);
+-  if (block == NULL || !is_just_after(label, block)) {
+-    parse_error(PE_NOFATAL, stmt->token, "only escape goto supported");
++  if (goto_label->fwd_block != NULL && is_ancestor(goto_label->fwd_block, stmt) != NULL)
++    return;
++  if (goto_label->loop_block != NULL && is_ancestor(goto_label->loop_block, stmt) != NULL)
++    return;
++  Stmt *c = goto_label->case_stmt;  // a case with the label, or the label itself in a switch's body
++  Stmt *body = c == NULL ? NULL : c->kind == ST_CASE ? c->case_.swtch->switch_.body : c->parent;
++  if (c != NULL && is_ancestor(body, stmt) != NULL && is_before(stmt->token, c->token))
++    return;
++  parse_error(PE_NOFATAL, stmt->token, "goto into a block (or back into a switch case) not supported");
++}
++
++// ringzero (T194): the index in stmts of the statement that is or contains stmt, or -1
++static int index_of_child(Vector *stmts, Stmt *owner, Stmt *stmt) {
++  Stmt *c = is_ancestor(owner, stmt);
++  if (c != NULL) {
++    for (int i = 0; i < stmts->len; ++i)
++      if (stmts->data[i] == c)
++        return i;
+   }
++  return -1;
++}
++
++static bool has_case(Vector *stmts, int from, int to) {
++  for (int i = from; i < to; ++i)
++    if (((Stmt*)stmts->data[i])->kind == ST_CASE)
++      return true;
++  return false;
+ }
+ 
+ static int enclose_stmts_for_label(const Name *label, Stmt *parent, Vector *stmts, int at) {
+@@ -652,6 +687,9 @@ static int enclose_stmts_for_label(const Name *label, Stmt *parent, Vector *stmt
+ 
+   if (at == 0)
+     return 0;
++  // ringzero (T194): case markers stay at the switch's level (gen_switch counts their blocks)
++  if (has_case(stmts, 0, at))
++    return at;
+ 
+   Stmt *block = new_stmt(ST_BLOCK_FOR_LABEL, NULL);
+   block->parent = parent;
+@@ -664,12 +702,17 @@ static int enclose_stmts_for_label(const Name *label, Stmt *parent, Vector *stmt
+ 
+   block->block_for_label.label = label;
+   block->block_for_label.stmts = enclosed;
++  block->block_for_label.loop = false;
++  GotoLabel *goto_label = table_get(curfunc->label_table, label);
++  assert(goto_label != NULL);
++  goto_label->fwd_block = block;
+ 
+   // Shrink and replace with new block.
+   for (int i = 1; i < at; ++i)
+     vec_remove_at(stmts, 0);
+   stmts->data[0] = block;
+-  assert(((Stmt*)stmts->data[1])->kind == ST_LABEL);  // Ensure statements before label are enclosed.
++  assert(((Stmt*)stmts->data[1])->kind == ST_LABEL ||  // Ensure statements before label are enclosed.
++         ((Stmt*)stmts->data[1])->kind == ST_BLOCK_FOR_LABEL);
+   return 1;
+ }
+ 
+@@ -705,14 +748,71 @@ static void traverse_stmt(Stmt *stmt) {
+   case ST_BREAK:  break;
+   case ST_CONTINUE:  break;
+   case ST_GOTO:  break;  // goto is handled after all labels are processed.
+-  case ST_LABEL:  assert(false); break;
++  case ST_LABEL:
++    // ringzero (T194): a label not in a statement list: `case X: label: stmt` (gotos from before it in the
++    // switch work, see traverse_goto), or the body of an if/loop (only gotos inside it work)
++    if (stmt->parent != NULL && stmt->parent->kind == ST_CASE) {
++      GotoLabel *goto_label = table_get(curfunc->label_table, stmt->token->ident);
++      assert(goto_label != NULL);
++      goto_label->case_stmt = stmt->parent;
++    }
++    traverse_stmt(stmt->label.stmt);
++    break;
+   case ST_VARDECL:  traverse_vardecl(stmt->vardecl); break;
+   case ST_ASM:  break;
+   }
+ }
+ 
+ static inline int traverse_label(Stmt *stmt, Vector *stmts, int i) {
+-  i = enclose_stmts_for_label(stmt->token->ident, stmt->parent, stmts, i);
++  // ringzero (T194): a goto from the label's statement or a later one in this list jumps back: the statements
++  // from the label to the last such goto become a wasm loop, whose start is the label
++  const Name *name = stmt->token->ident;
++  GotoLabel *goto_label = table_get(curfunc->label_table, name);
++  assert(goto_label != NULL);
++  if (goto_dispatch) {  // the dispatch loop makes the segments (gen_wasm)
++    traverse_stmt(stmt->label.stmt);
++    return i;
++  }
++  // a label in a switch's body after a case starts a segment of its own, like a case (gen_switch): gotos from
++  // before it in the switch branch there
++  Stmt *owner = stmt->parent;
++  if (owner != NULL && owner->kind == ST_BLOCK && owner->parent != NULL && owner->parent->kind == ST_SWITCH &&
++      owner->parent->switch_.body == owner && has_case(stmts, 0, i)) {
++    goto_label->case_stmt = stmt;
++    traverse_stmt(stmt->label.stmt);
++    return i;
++  }
++  if (goto_label->loop_block == NULL) {
++    Stmt *owner = stmt->parent;
++    int last = -1;
++    Vector *gotos = goto_label->gotos;
++    for (int k = 0; gotos != NULL && k < gotos->len; ++k) {
++      int j = index_of_child(stmts, owner, gotos->data[k]);
++      if (j >= i && j > last)
++        last = j;
++    }
++    if (last >= 0 && !has_case(stmts, i, last + 1)) {
++      Stmt *loop = new_stmt(ST_BLOCK_FOR_LABEL, NULL);
++      loop->parent = owner;
++      Vector *enclosed = new_vector();
++      for (int k = i; k <= last; ++k) {
++        Stmt *s = stmts->data[k];
++        s->parent = loop;
++        vec_push(enclosed, s);
++      }
++      loop->block_for_label.label = name;
++      loop->block_for_label.stmts = enclosed;
++      loop->block_for_label.loop = true;
++      goto_label->loop_block = loop;
++      for (int k = i; k < last; ++k)
++        vec_remove_at(stmts, i);
++      stmts->data[i] = loop;
++      i = enclose_stmts_for_label(name, owner, stmts, i);
++      traverse_stmt(loop);  // meets the label again, at the top of the loop's list
++      return i;
++    }
++  }
++  i = enclose_stmts_for_label(name, stmt->parent, stmts, i);
+   traverse_stmt(stmt->label.stmt);
+   return i;
+ }
+@@ -771,6 +871,52 @@ static void modify_func_name(Function *func) {
+   org_varinfo->global.func = NULL;
+ }
+ 
++// ringzero (T194): a function whose labels are all in its body's statement list, with backward gotos to more
++// than one of them (a state machine, like a bison parser), is generated as a dispatch loop: the body is split at
++// its labels into segments, a br_table on a hidden variable enters one, and a goto sets the variable and branches
++// back to the loop. Any goto then works, from any depth. Other functions keep wasm blocks and loops per label.
++static bool use_goto_dispatch(Function *func) {
++  Table *label_table = func->label_table;
++  Stmt *body = func->body_block;
++  if (label_table == NULL || body == NULL || body->kind != ST_BLOCK)
++    return false;
++  Vector *stmts = body->block.stmts;
++  int backward = 0;
++  const Name *name;
++  GotoLabel *goto_label;
++  for (int it = 0; (it = table_iterate(label_table, it, &name, (void**)&goto_label)) != -1; ) {
++    Stmt *label = goto_label->label_stmt;
++    if (label == NULL || label->parent != body)
++      return false;
++    int li = index_of_child(stmts, body, label);
++    bool back = false;
++    for (int i = 0; goto_label->gotos != NULL && i < goto_label->gotos->len; ++i)
++      back |= index_of_child(stmts, body, goto_label->gotos->data[i]) >= li;
++    backward += back;
++  }
++  return backward >= 2;
++}
++
++static void setup_goto_dispatch(Function *func) {
++  Scope *scope = func->scopes->data[0];
++  const Token *ident = alloc_dummy_ident();
++  scope_add(scope, ident, &tyInt, VS_USED);
++  FuncExtra *extra = func->extra;
++  extra->goto_state = new_expr_variable(ident->ident, &tyInt, NULL, scope);
++  extra->goto_state_init = new_expr_bop(EX_ASSIGN, &tyVoid, NULL, extra->goto_state,
++                                        new_expr_fixlit(&tyInt, NULL, 0));
++  Vector *stmts = func->body_block->block.stmts;
++  int seg = 0;
++  for (int i = 0; i < stmts->len; ++i) {
++    Stmt *s = stmts->data[i];
++    if (s->kind != ST_LABEL)
++      continue;
++    GotoLabel *goto_label = table_get(func->label_table, s->token->ident);
++    goto_label->set_state = new_expr_bop(EX_ASSIGN, &tyVoid, NULL, extra->goto_state,
++                                         new_expr_fixlit(&tyInt, NULL, ++seg));
++  }
++}
++
+ static void traverse_gotos(Function *func) {
+   Table *label_table = func->label_table;
+   if (label_table == NULL)
+@@ -830,8 +976,12 @@ static void traverse_defun(Function *func) {
+ 
+   register_func_info(func->ident->ident, func, NULL, 0);
+   curfunc = func;
++  goto_dispatch = use_goto_dispatch(func);
++  if (goto_dispatch)
++    setup_goto_dispatch(func);
+   traverse_stmt(func->body_block);
+   traverse_gotos(func);
++  goto_dispatch = false;
+   curfunc = NULL;
+ 
+   // Static variables are traversed through global variables.
+diff --git a/src/wcc/traverse_setjmp.c b/src/wcc/traverse_setjmp.c
+index 1151ddd6..0cc710ff 100644
+--- a/src/wcc/traverse_setjmp.c
++++ b/src/wcc/traverse_setjmp.c
+@@ -207,6 +207,30 @@ static bool modify_if_setjmp(LexicalStack *lp, Expr *jmpbuf_env, Expr *var) {
+ 
+   Stmt *modified = new_stmt_block(token, NULL);
+   Vector *stmts = modified->block.stmts;
++  // ringzero (T194): the statements after the `if' run while setjmp's caller is active, so a longjmp from them
++  // (ed and dc longjmp from their command loop after `if (!setjmp(env)) init();') must land in this try block too:
++  // they move into it, after the `if'. A longjmp runs the `if' again with the value, then those statements.
++  Stmt *owner = ifstmt->parent;
++  if (owner != NULL && owner->kind == ST_BLOCK) {
++    Vector *ss = owner->block.stmts;
++    for (int i = 0; i < ss->len; ++i) {
++      if (ss->data[i] != ifstmt)
++        continue;
++      for (int k = i + 1; k < ss->len; ++k) {
++        Stmt *s = ss->data[k];
++        s->parent = try_block_stmt;
++        vec_push(try_block_stmt->block.stmts, s);
++      }
++      if (ss->len > i + 1) {
++        // a moved return is no longer the function's last statement: gen_func_body ends with unreachable
++        Stmt *body = curfunc->body_block;
++        body->reach = (body->reach & ~REACH_RETURN) | REACH_STOP;
++      }
++      ss->len = i + 1;
++      break;
++    }
++  }
++
+   if (env_to_tmp != NULL)
+     vec_push(stmts, env_to_tmp);
+   vec_push(stmts, new_stmt_expr(new_expr_bop(EX_ASSIGN, &tyVoid, token,
+diff --git a/src/wcc/wcc.h b/src/wcc/wcc.h
+index 68e06f40..a71b7746 100644
+--- a/src/wcc/wcc.h
++++ b/src/wcc/wcc.h
+@@ -221,6 +221,9 @@ typedef struct FuncExtra {
+   Vector *reloc_code;  // <RelocInfo*>
+   int setjmp_count;
+   size_t offset;  // from code section top (exclude section size).
++  // ringzero (T194): gotos by a dispatch loop (traverse.c, use_goto_dispatch), else NULL
++  Expr *goto_state;       // the hidden variable with the segment to run
++  Expr *goto_state_init;  // goto_state = 0
+ } FuncExtra;
+ 
+ Expr *get_sp_var(void);
