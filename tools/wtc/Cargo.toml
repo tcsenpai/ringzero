@@ -4,8 +4,10 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
-# T190 spike: precompiles wasm32-wasip1 modules to .cwasm for the kernel's Wasmtime (same version as kernel/Cargo.toml)
+# T190: precompiles wasm32-wasip1 modules to .cwasm for the kernel's Wasmtime (same version as kernel/Cargo.toml)
 [dependencies]
 wasmtime = { version = "=44.0.3", default-features = false, features = ["runtime", "cranelift", "std"] }
+# kernel/src/wasm_eh.rs, the same version as the kernel
+wasmparser = { version = "0.228", default-features = false, features = ["validate", "features"] }
 
 [workspace]

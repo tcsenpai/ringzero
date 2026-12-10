@@ -930,11 +930,6 @@ pub fn run() -> ! {
             crate::fault::test(arg);
             continue;
         }
-        #[cfg(feature = "wasmtime")]
-        if cmd == "wt" {
-            crate::wt::shell_cmd(arg); // T190 spike, wasmtime builds only
-            continue;
-        }
         let Some(c) = find(pre, cmd) else {
             let other = if pre == BANG { SLASH } else { BANG };
             match find(other, cmd) {

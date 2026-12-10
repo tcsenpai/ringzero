@@ -171,6 +171,14 @@ pub fn init() {
     load(0);
 }
 
+/// T190: the timer vector's handler (wt.rs: Wasmtime's epoch tick, an EOI-only handler that also counts ticks).
+#[cfg(feature = "wasmtime")]
+pub fn set_timer(handler: unsafe extern "C" fn()) {
+    let cs: u16;
+    unsafe { asm!("mov {0:x}, cs", out(reg) cs, options(nomem, nostack)) };
+    set(TIMER_VECTOR as usize, handler, cs, 0);
+}
+
 /// GDT, TSS and lidt on the calling CPU (APs call this from ap_init with their worker tid, 1..63).
 pub fn load(cpu: usize) {
     load_gdt(cpu);

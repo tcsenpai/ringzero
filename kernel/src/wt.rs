@@ -1,21 +1,42 @@
-// T190 spike (Cargo feature `wasmtime`, off by default): Wasmtime 44 without std, runtime only (no Cranelift in
-// the kernel), runs a .cwasm that tools/wtc compiled on the build box for x86_64-unknown-none. Ring 0, no virtual
-// memory, no fault handler: wt_config.rs. The platform hooks are a TLS pointer (wasmtime_tls_get/set) and the
-// code memory: publish_executable makes the .text pages read-only + executable (mem::protect), unpublish makes
-// them writable again. WASI is a minimal preview1 subset (args, environ, clock, random, fd_write to the console,
-// proc_exit); every other import returns ENOSYS. wasmi (wasm.rs) still runs everything else.
-// `!wt PATH.cwasm [ARGS...]` (hidden, this build only).
-use crate::{console, fs, println, smp};
-use alloc::{format, string::String, sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
-use wasmtime::{Caller, Config, CustomCodeMemory, Engine, Error, ExternType, Linker, Module, Result, Store, StoreLimits, StoreLimitsBuilder, Val};
+// T190: Wasmtime 44 (runtime only, no Cranelift in the kernel) runs the shipped /bin apps from .cwasm files that the
+// build precompiled on the host (tools/wtc, `make cwasm`). Ring 0, no virtual memory, no fault handler (wt_config.rs):
+// every bounds check, division and stack check is explicit in the compiled code.
+// - Trust: the build writes the SHA-256 of every .cwasm, with the SHA-256 of the .wasm it was compiled from, into the
+//   kernel (RINGZERO_CWASM, build.rs). A run of a program whose .wasm hash is in that list loads
+//   /var/lib/ringzero/cwasm/NAME.cwasm (WASI programs cannot write there, wasi.rs data_ro) and runs it only if its
+//   hash is the pinned one; anything else runs on wasmi (wasm.rs), as do all programs built on the OS.
+// - Code: one region of the arena, split to 4 KiB pages at boot (mem::code_region_init). A .cwasm is read straight
+//   into it and used in place (Module::deserialize_raw); its .text becomes read-only + executable, the rest of the
+//   region stays read-write + NX (W^X, mem::protect). Loaded modules stay cached there; a new one goes in the first
+//   gap that fits, the least recently used ones leave until one does.
+// - Memory: the linear memory is the wasm slot (SlotMemory, the same 256 MiB region wasmi uses), never moved.
+// - Ctrl-C, the budget, a low heap: the BSP's TSC-deadline timer ticks every 10 ms while Wasmtime runs (interrupts
+//   are on for the run), the tick advances the engine's epoch, and the deadline callback at the next loop header or
+//   function entry calls wasi::stop(), the check wasmi makes between fuel slices.
+// The platform hooks Wasmtime needs without std: one TLS pointer, the page size, the code memory and the host memory.
+use crate::wasi::{self, Cx, Host, R, CAP, WHY};
+use crate::{fs, klog, smp};
+use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering::Relaxed};
+use wasmtime::{Caller, Config, CustomCodeMemory, Engine, Error, LinearMemory, Linker, MemoryCreator, MemoryType, Module, Store,
+    StoreLimits, StoreLimitsBuilder, UpdateDeadline};
 
-const W: &str = "wasi_snapshot_preview1";
-const BADF: i32 = 8;
-const INVAL: i32 = 28;
-const NOSYS: i32 = 52;
+/// RINGZERO_CODE_MIB (build time, default 192): the code region. Every shipped .cwasm fits at once (about 180 MiB,
+/// coreutils alone 57 MiB): with 96 MiB, a round of ls, rg, jq, lua, sqlite3 and cc reloaded coreutils every time.
+const CODE_MIB: u64 = crate::agent::env_num(option_env!("RINGZERO_CODE_MIB"), 192, 1024) as u64;
+/// The epoch tick while Wasmtime runs (the input poll of wasi::stop is every 10 ms too).
+const TICK_US: u64 = 10_000;
+const DIR: &str = "/var/lib/ringzero/cwasm";
+/// `name wasm-sha256 cwasm-sha256` per line, from tools/cwasm.sh (empty: no pinned modules, everything on wasmi).
+const MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/cwasm.txt"));
+pub const PARAM: &str = "module/ringzero/parameters/wasm_engine";
 
 static TLS: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+static ENGINE: spin::Once<Engine> = spin::Once::new();
+static TICKING: AtomicBool = AtomicBool::new(false);
+/// wasm_engine: Wasmtime for pinned programs (default) or wasmi for every run (A/B, a suspected Wasmtime problem).
+static USE: AtomicBool = AtomicBool::new(true);
 
 // one pointer of thread-local state: wasm runs on the BSP only, one run at a time
 #[unsafe(no_mangle)]
@@ -33,30 +54,163 @@ extern "C" fn wasmtime_page_size() -> usize {
     4096
 }
 
+// ---- the epoch tick (vector idt::TIMER_VECTOR, also smp::idle_wait's wake-up) ----
+
+core::arch::global_asm!(
+    ".global wt_tick_isr",
+    "wt_tick_isr:",
+    "push rax", "push rcx", "push rdx", "push rsi", "push rdi", "push r8", "push r9", "push r10", "push r11",
+    "cld",
+    "call {tick}",
+    "pop r11", "pop r10", "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+    "iretq",
+    tick = sym tick,
+);
+
+unsafe extern "C" {
+    fn wt_tick_isr();
+}
+
+/// The timer interrupt: while a Wasmtime run is on, advance the epoch and re-arm; always EOI. Soft-float Rust: no
+/// XMM register is touched, so the compiled code's state survives (9 saved registers + the 40-byte frame keep the
+/// call 16-byte aligned).
+extern "C" fn tick() {
+    if TICKING.load(Relaxed) {
+        if let Some(e) = ENGINE.get() {
+            e.increment_epoch();
+        }
+        smp::timer_in(TICK_US);
+    }
+    smp::eoi();
+}
+
+// ---- code memory: the pre-split region ----
+
+struct Region {
+    base: u64,
+    len: u64,
+    mods: Vec<Cached>, // sorted by offset
+    clock: u64,
+}
+
+struct Cached {
+    name: String,
+    size: u64,
+    mtime: u32,
+    off: u64,
+    len: u64, // size rounded up to 4 KiB
+    used: u64,
+    module: Module,
+}
+
+static REGION: spin::Mutex<Region> = spin::Mutex::new(Region { base: 0, len: 0, mods: Vec::new(), clock: 0 });
+
+impl Region {
+    /// The offset of the first gap of `len` bytes, evicting the least recently used modules until there is one.
+    fn place(&mut self, len: u64) -> u64 {
+        loop {
+            let mut at = 0;
+            for c in &self.mods {
+                if c.off - at >= len {
+                    return at;
+                }
+                at = c.off + c.len;
+            }
+            if self.len - at >= len {
+                return at;
+            }
+            // dropping the Module unpublishes its code (pages writable + NX again)
+            let lru = (0..self.mods.len()).min_by_key(|&i| self.mods[i].used).expect("a module larger than the region");
+            self.mods.remove(lru);
+        }
+    }
+}
+
+/// (bytes of cached modules, region bytes, modules cached) for /proc/meminfo
+pub fn code_usage() -> (u64, u64, u64) {
+    let r = REGION.lock();
+    (r.mods.iter().map(|c| c.len).sum(), r.len, r.mods.len() as u64)
+}
+
 struct Code;
 
 impl CustomCodeMemory for Code {
     fn required_alignment(&self) -> usize {
         4096
     }
-    fn publish_executable(&self, p: *const u8, len: usize) -> Result<()> {
+    fn publish_executable(&self, p: *const u8, len: usize) -> wasmtime::Result<()> {
         match crate::mem::protect(p as u64, len as u64, true) {
             true => Ok(()),
-            false => Err(Error::msg("code pages not mapped")),
+            false => Err(Error::msg("code outside the code region")),
         }
     }
-    fn unpublish_executable(&self, p: *const u8, len: usize) -> Result<()> {
+    fn unpublish_executable(&self, p: *const u8, len: usize) -> wasmtime::Result<()> {
         crate::mem::protect(p as u64, len as u64, false);
         Ok(())
     }
 }
 
+// ---- linear memory: the wasm slot ----
+
+struct SlotMemory {
+    p: *mut u8,
+    size: usize,
+    cap: usize,
+}
+
+// the slot is one region of the arena, used by one run at a time on the BSP
+unsafe impl Send for SlotMemory {}
+unsafe impl Sync for SlotMemory {}
+
+unsafe impl LinearMemory for SlotMemory {
+    fn byte_size(&self) -> usize {
+        self.size
+    }
+    fn byte_capacity(&self) -> usize {
+        self.cap
+    }
+    fn grow_to(&mut self, new: usize) -> wasmtime::Result<()> {
+        if new > self.cap {
+            return Err(Error::msg("the wasm memory slot is full"));
+        }
+        if new > self.size {
+            unsafe { core::ptr::write_bytes(self.p.add(self.size), 0, new - self.size) }; // the slot is reused
+            self.size = new;
+        }
+        Ok(())
+    }
+    fn as_ptr(&self) -> *mut u8 {
+        self.p
+    }
+}
+
+impl Drop for SlotMemory {
+    fn drop(&mut self) {
+        crate::mem::slot_release();
+    }
+}
+
+struct Slot;
+
+unsafe impl MemoryCreator for Slot {
+    fn new_memory(&self, _ty: MemoryType, min: usize, _max: Option<usize>, _res: Option<usize>, _guard: usize)
+        -> Result<Box<dyn LinearMemory>, String> {
+        let (p, cap) = crate::mem::slot_claim().ok_or_else(|| String::from("one linear memory per run (the wasm slot is taken)"))?;
+        let mut m = SlotMemory { p, size: 0, cap: cap.min(unsafe { CAP }) };
+        m.grow_to(min).map_err(|e| format!("{}", e))?;
+        Ok(Box::new(m))
+    }
+}
+
+// ---- engine ----
+
 fn config() -> Config {
     let mut c = Config::new();
     crate::wt_config::tune(&mut c);
     c.with_custom_code_memory(Some(Arc::new(Code)));
+    c.with_host_memory(Arc::new(Slot));
     // compiled code uses SSE4.2/FMA directly (no float libcalls); the kernel enables SSE/AVX at boot and its Rust
-    // code is soft-float, so only the NASM engine and wasm touch XMM state
+    // code is soft-float, so only the NASM engine and wasm touch XMM state (they do not interleave on the BSP)
     unsafe {
         c.x86_float_abi_ok(true);
         c.detect_host_feature(|f| {
@@ -74,6 +228,156 @@ fn config() -> Config {
     c
 }
 
+/// Boot, after wasm::init and before the snapshot pool takes the arena: the code region, the timer handler.
+pub fn init() {
+    let Some((base, len)) = crate::mem::code_region_init(CODE_MIB << 20) else {
+        return klog!(b'W', "wt: arena full, no code region: every WASI program runs on wasmi");
+    };
+    *REGION.lock() = Region { base: base as u64, len, mods: Vec::new(), clock: 0 };
+    crate::idt::set_timer(wt_tick_isr);
+    let n = MANIFEST.lines().filter(|l| !l.trim().is_empty()).count();
+    let (pt, max) = crate::mem::pt_usage();
+    klog!(b'I', "wt: Wasmtime 44.0.3 AOT, {} pinned .cwasm, code region {} MiB (4 KiB pages, W^X), heap NX {}, page tables {}/{}, SHA-256 self-test {} ({}){}",
+        n, len >> 20, if crate::mem::nx() { "on" } else { "off (no EFER.NXE)" }, pt, max,
+        if crate::sha256::selftest() { "PASS" } else { "FAIL" }, if crate::sha256::has_ni() { "SHA-NI" } else { "portable" },
+        if smp::has_deadline_timer() { "" } else { "; no TSC-deadline timer: Ctrl-C and the budget act only at WASI calls" });
+}
+
+fn engine() -> Result<&'static Engine, String> {
+    if let Some(e) = ENGINE.get() {
+        return Ok(e);
+    }
+    let e = Engine::new(&config()).map_err(|e| format!("wasmtime engine: {:?}", e))?;
+    Ok(ENGINE.call_once(|| e))
+}
+
+pub fn param_read() -> String {
+    String::from(if USE.load(Relaxed) { "wasmtime" } else { "wasmi" })
+}
+
+pub fn param_write(d: &[u8]) -> Result<(), &'static str> {
+    match core::str::from_utf8(d).unwrap_or("").trim() {
+        "wasmtime" => Ok(USE.store(true, Relaxed)),
+        "wasmi" => Ok(USE.store(false, Relaxed)),
+        _ => Err("invalid argument: wasm_engine is wasmtime (pinned .cwasm when there is one) or wasmi"),
+    }
+}
+
+// ---- which programs, and the pinned hashes ----
+
+fn hex(d: &[u8]) -> String {
+    d.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// (path, size, mtime) -> SHA-256 hex of a .wasm: hashing coreutils.wasm (10 MB) on every `ls` would cost more than
+/// the run. A changed file has a new size or mtime and is hashed again.
+static WASM_SHA: spin::Mutex<Vec<(String, u64, u32, String)>> = spin::Mutex::new(Vec::new());
+
+fn sha_file(path: &str, size: u64) -> Result<String, &'static str> {
+    let mut h = crate::sha256::Sha256::new();
+    let mut buf = vec![0u8; (1 << 20).min(size as usize).max(1)];
+    let mut off = 0;
+    while off < size {
+        let (n, _) = fs::read_into(path, off, &mut buf)?;
+        if n == 0 {
+            return Err("short read");
+        }
+        h.update(&buf[..n]);
+        off += n as u64;
+    }
+    Ok(hex(&h.finish()))
+}
+
+fn wasm_sha(path: &str, size: u64, mtime: u32) -> Option<String> {
+    if let Some(e) = WASM_SHA.lock().iter().find(|e| e.0 == path && e.1 == size && e.2 == mtime) {
+        return Some(e.3.clone());
+    }
+    let s = sha_file(path, size).ok()?;
+    let mut c = WASM_SHA.lock();
+    c.retain(|e| e.0 != path);
+    c.push((String::from(path), size, mtime, s.clone()));
+    Some(s)
+}
+
+/// The pinned (name, cwasm sha256) for a .wasm hash.
+fn pinned(wasm: &str) -> Option<(&'static str, &'static str)> {
+    MANIFEST.lines().find_map(|l| {
+        let mut w = l.split_whitespace();
+        let (n, a, b) = (w.next()?, w.next()?, w.next()?);
+        (a == wasm).then_some((n, b))
+    })
+}
+
+/// T190: the Module for `path` when it has a pinned .cwasm and Wasmtime is on, loaded (verified) or from the cache;
+/// None: run it on wasmi. A .cwasm whose hash is not the pinned one is refused (logged).
+pub fn module_for(path: &str, size: u64) -> Option<Module> {
+    if !USE.load(Relaxed) || REGION.lock().len == 0 || size < 8 {
+        return None;
+    }
+    let (_, mtime) = fs::meta(path).ok()?;
+    let (name, want) = pinned(&wasm_sha(path, size, mtime)?)?;
+    let cpath = format!("{}/{}.cwasm", DIR, name);
+    let Ok((csize, cmtime)) = fs::meta(&cpath) else {
+        klog!(b'W', "wt: {} is pinned but {} is missing: wasmi", path, cpath);
+        return None;
+    };
+    let mut r = REGION.lock();
+    r.clock += 1;
+    let now = r.clock;
+    if let Some(c) = r.mods.iter_mut().find(|c| c.name == name && c.size == csize && c.mtime == cmtime) {
+        c.used = now;
+        return Some(c.module.clone());
+    }
+    let len = (csize + 4095) & !4095;
+    if len > r.len {
+        klog!(b'W', "wt: {} is {} MiB, larger than the code region ({} MiB): wasmi", cpath, csize >> 20, r.len >> 20);
+        return None;
+    }
+    r.mods.retain(|c| c.name != name);
+    let off = r.place(len);
+    let at = r.base + off;
+    let t0 = smp::rdtsc();
+    // the region is read-write + NX here: nothing of it is published
+    let buf = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, csize as usize) };
+    match fs::read_into(&cpath, 0, buf) {
+        Ok((n, _)) if n as u64 == csize => {}
+        _ => {
+            klog!(b'W', "wt: {}: read failed: wasmi", cpath);
+            return None;
+        }
+    }
+    let t1 = smp::rdtsc();
+    let got = hex(&crate::sha256::digest(buf));
+    let t2 = smp::rdtsc();
+    if got != want {
+        klog!(b'W', "wt: {}: SHA-256 {} is not the pinned {}: refused, {} runs on wasmi", cpath, got, want, path);
+        return None;
+    }
+    let e = engine().map_err(|e| klog!(b'W', "wt: {}", e)).ok()?;
+    // the bytes stay where they are for the module's life: the cache entry owns that part of the region
+    let m = match unsafe { Module::deserialize_raw(e, NonNull::from(&buf[..])) } {
+        Ok(m) => m,
+        Err(err) => {
+            klog!(b'W', "wt: {}: {:?}: wasmi", cpath, err);
+            return None;
+        }
+    };
+    let t3 = smp::rdtsc();
+    let i = r.mods.partition_point(|c| c.off < off);
+    r.mods.insert(i, Cached { name: String::from(name), size: csize, mtime: cmtime, off, len, used: now, module: m.clone() });
+    let used: u64 = r.mods.iter().map(|c| c.len).sum();
+    klog!(b'I', "wt: {} loaded for {}: {} KiB, read {} ms, sha256 {} ms, deserialize {} ms; code region {}/{} MiB, {} cached",
+        cpath, path, csize >> 10, ms(t1 - t0), ms(t2 - t1), ms(t3 - t2), used >> 20, r.len >> 20, r.mods.len());
+    Some(m)
+}
+
+fn ms(t: u64) -> String {
+    let us = smp::tsc_to_us(t);
+    format!("{}.{:03}", us / 1000, us % 1000)
+}
+
+// ---- a run ----
+
 #[derive(Debug)]
 struct Exit(i32);
 
@@ -85,197 +389,79 @@ impl core::fmt::Display for Exit {
 
 impl core::error::Error for Exit {}
 
-struct Host {
-    args: Vec<Vec<u8>>,
+pub fn exit_err(code: i32) -> Error {
+    Error::new(Exit(code))
+}
+
+pub fn stop_err(s: wasi::Stop) -> Error {
+    Error::msg(s.0)
+}
+
+/// Wasmtime's store data: the shared Host plus the instance's memory and the memory cap.
+pub struct Ctx {
+    h: Host,
+    mem: Option<wasmtime::Memory>,
     limits: StoreLimits,
-    rng: u64,
-    calls: u64,
 }
 
-type C<'a> = Caller<'a, Host>;
-
-fn mem<'a>(c: &'a mut C<'_>) -> &'a mut [u8] {
-    match c.get_export("memory").and_then(|e| e.into_memory()) {
-        Some(m) => m.data_mut(c),
-        None => &mut [],
+impl Cx for Caller<'_, Ctx> {
+    fn mh(&mut self) -> R<(&mut [u8], &mut Host)> {
+        let m = self.data().mem.ok_or(wasi::FAULT)?;
+        let (b, c) = m.data_and_store_mut(self);
+        Ok((b, &mut c.h))
+    }
+    fn h(&mut self) -> &mut Host {
+        &mut self.data_mut().h
     }
 }
 
-fn r32(m: &[u8], p: i32) -> Option<u32> {
-    let p = p as u32 as usize;
-    Some(u32::from_le_bytes(m.get(p..p + 4)?.try_into().ok()?))
-}
+/// Interrupts on and the tick armed for the guard's life (the run), off after.
+struct Ticking;
 
-fn put(m: &mut [u8], p: i32, b: &[u8]) -> i32 {
-    let p = p as u32 as usize;
-    match m.get_mut(p..p + b.len()) {
-        Some(d) => {
-            d.copy_from_slice(b);
-            0
+impl Ticking {
+    fn on() -> Ticking {
+        TICKING.store(true, Relaxed);
+        if smp::has_deadline_timer() {
+            smp::timer_in(TICK_US);
         }
-        None => 21, // EFAULT
+        unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+        Ticking
     }
 }
 
-/// args_* only (environ is empty): (count, bytes) or the strings and their pointers
-fn sizes(c: &mut C, cp: i32, bp: i32) -> i32 {
-    c.data_mut().calls += 1;
-    let (n, b) = (c.data().args.len() as u32, c.data().args.iter().map(|a| a.len() as u32).sum::<u32>());
-    let m = mem(c);
-    put(m, cp, &n.to_le_bytes()) | put(m, bp, &b.to_le_bytes())
-}
-
-fn strings(c: &mut C, ptrs: i32, buf: i32) -> i32 {
-    c.data_mut().calls += 1;
-    let args = core::mem::take(&mut c.data_mut().args);
-    let (m, mut at, mut e) = (mem(c), buf, 0);
-    for (i, a) in args.iter().enumerate() {
-        e |= put(m, ptrs + 4 * i as i32, &(at as u32).to_le_bytes()) | put(m, at, a);
-        at += a.len() as i32;
-    }
-    c.data_mut().args = args;
-    e
-}
-
-const DONE: &[&str] = &["args_sizes_get", "args_get", "environ_sizes_get", "environ_get", "fd_write", "proc_exit",
-    "clock_time_get", "random_get", "fd_fdstat_get", "fd_prestat_get"];
-
-fn link(l: &mut Linker<Host>, module: &Module) -> Result<()> {
-    l.func_wrap(W, "args_sizes_get", |mut c: C, cp: i32, bp: i32| sizes(&mut c, cp, bp))?;
-    l.func_wrap(W, "args_get", |mut c: C, p: i32, b: i32| strings(&mut c, p, b))?;
-    l.func_wrap(W, "environ_sizes_get", |mut c: C, cp: i32, bp: i32| {
-        let m = mem(&mut c);
-        put(m, cp, &[0; 4]) | put(m, bp, &[0; 4])
-    })?;
-    l.func_wrap(W, "environ_get", |_: C, _: i32, _: i32| 0)?;
-    l.func_wrap(W, "fd_write", |mut c: C, fd: i32, iov: i32, n: i32, nw: i32| {
-        c.data_mut().calls += 1;
-        if fd != 1 && fd != 2 {
-            return BADF;
-        }
-        let m = mem(&mut c);
-        let mut total = 0u32;
-        for i in 0..n {
-            let (Some(p), Some(len)) = (r32(m, iov + 8 * i), r32(m, iov + 8 * i + 4)) else { return 21 };
-            let Some(b) = m.get(p as usize..p as usize + len as usize) else { return 21 };
-            console::write_bytes(b);
-            total += len;
-        }
-        put(m, nw, &total.to_le_bytes())
-    })?;
-    l.func_wrap(W, "proc_exit", |_: C, code: i32| -> Result<()> { Err(Error::new(Exit(code))) })?;
-    l.func_wrap(W, "clock_time_get", |mut c: C, id: i32, _prec: i64, p: i32| {
-        c.data_mut().calls += 1;
-        let ns = smp::tsc_to_us(smp::rdtsc()) * 1000;
-        let t = match id {
-            0 => crate::sys::unix_time() * 1_000_000_000 + ns % 1_000_000_000,
-            1..=3 => ns,
-            _ => return INVAL,
-        };
-        put(mem(&mut c), p, &t.to_le_bytes())
-    })?;
-    l.func_wrap(W, "random_get", |mut c: C, p: i32, n: i32| {
-        let mut b = Vec::with_capacity(n as u32 as usize);
-        for _ in 0..n as u32 {
-            let h = c.data_mut();
-            h.rng ^= h.rng << 13;
-            h.rng ^= h.rng >> 7;
-            h.rng ^= h.rng << 17;
-            b.push(h.rng as u8);
-        }
-        put(mem(&mut c), p, &b)
-    })?;
-    l.func_wrap(W, "fd_fdstat_get", |mut c: C, fd: i32, p: i32| {
-        if !(0..=2).contains(&fd) {
-            return BADF;
-        }
-        let mut st = [0u8; 24];
-        st[0] = 2; // character device
-        st[8..16].copy_from_slice(&0x1fff_ffffu64.to_le_bytes());
-        put(mem(&mut c), p, &st)
-    })?;
-    l.func_wrap(W, "fd_prestat_get", |_: C, _: i32, _: i32| BADF)?; // no preopened dirs in the spike
-    // shortcut: the rest of preview1 is ENOSYS here; T190 ports wasm.rs's host layer
-    for i in module.imports() {
-        if let (W, ExternType::Func(ty)) = (i.module(), i.ty()) {
-            if !DONE.contains(&i.name()) {
-                l.func_new(W, i.name(), ty.clone(), |_, _, r: &mut [Val]| {
-                    if let Some(v) = r.first_mut() {
-                        *v = Val::I32(NOSYS);
-                    }
-                    Ok(())
-                })?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn host(words: &[String]) -> Host {
-    Host {
-        args: words.iter().map(|a| [a.as_bytes(), b"\0"].concat()).collect(),
-        limits: StoreLimitsBuilder::new().memory_size(256 << 20).build(),
-        rng: smp::rdtsc() | 1,
-        calls: 0,
+impl Drop for Ticking {
+    fn drop(&mut self) {
+        unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
+        TICKING.store(false, Relaxed);
     }
 }
 
-fn ms(t: u64) -> String {
-    let us = smp::tsc_to_us(t);
-    format!("{}.{:03}", us / 1000, us % 1000)
-}
-
-fn run(words: &[String]) -> core::result::Result<String, String> {
-    let path = fs::canon(&words[0]).map_err(String::from)?;
-    let (_, size, _) = fs::entry(&path).map_err(|e| format!("{}: {}", path, e))?;
-    let bytes = fs::read(&path, 0, size as usize).map_err(|e| format!("{}: {}", path, e))?.0;
-    let t0 = smp::rdtsc();
-    let engine = Engine::new(&config()).map_err(|e| format!("engine: {:?}", e))?;
-    let module = unsafe { Module::deserialize(&engine, &bytes) }.map_err(|e| format!("deserialize: {:?}", e))?;
-    drop(bytes);
-    let t1 = smp::rdtsc();
-    let mut linker = Linker::new(&engine);
-    link(&mut linker, &module).map_err(|e| format!("linker: {:?}", e))?;
-    let mut store = Store::new(&engine, host(words));
-    store.limiter(|h| &mut h.limits);
-    store.set_epoch_deadline(u64::MAX / 2);
-    let inst = linker.instantiate(&mut store, &module).map_err(|e| format!("instantiate: {:?}", e))?;
-    let start = inst.get_typed_func::<(), ()>(&mut store, "_start").map_err(|e| format!("_start: {:?}", e))?;
-    let t2 = smp::rdtsc();
-    let end = match start.call(&mut store, ()) {
-        Ok(()) => String::from("exit 0"),
-        Err(e) => match e.downcast_ref::<Exit>() {
-            Some(x) => format!("{}", x),
-            None => format!("trap: {:?}", e),
+pub fn exec(m: Module, host: Host) -> Result<crate::wasm::Ended, String> {
+    let e = engine()?;
+    let limits = StoreLimitsBuilder::new().memory_size(unsafe { CAP }).memories(1).build();
+    let mut store = Store::new(e, Ctx { h: host, mem: None, limits });
+    store.limiter(|c| &mut c.limits);
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_callback(|_| if wasi::stop() { Err(Error::msg("stopped")) } else { Ok(UpdateDeadline::Continue(1)) });
+    let mut linker = Linker::new(e);
+    wasi::link_wasmtime(&mut linker, &m).map_err(|e| format!("linker: {}", e))?;
+    let (inst, r) = {
+        let _t = Ticking::on();
+        let inst = linker.instantiate(&mut store, &m).map_err(|e| format!("instantiate: {}", e))?;
+        store.data_mut().mem = inst.get_memory(&mut store, "memory");
+        let start = inst.get_typed_func::<(), ()>(&mut store, "_start").map_err(|_| String::from("no _start: not a WASI command"))?;
+        (inst, start.call(&mut store, ()))
+    };
+    let (code, msg) = match r {
+        Ok(()) => (Some(0), String::new()),
+        Err(e) => match (e.downcast_ref::<Exit>(), e.downcast_ref::<wasmtime::Trap>()) {
+            (Some(x), _) => (Some(x.0), String::new()),
+            _ if unsafe { WHY } != wasi::Why::None => (None, String::new()),
+            (_, Some(t)) => (None, format!("{}", t)),
+            _ => (None, format!("{}", e)),
         },
     };
-    let t3 = smp::rdtsc();
-    let calls = store.data().calls;
-    let mem = inst.get_memory(&mut store, "memory").map_or(0, |m| m.data_size(&store));
-    drop(store);
-    drop(module); // unpublish: the code pages go back to writable before the heap reuses them
-    Ok(format!("{} in {} ms (load {} ms, link+instantiate {} ms, run {} ms), {} host calls, memory {} KiB",
-        end, ms(t3 - t0), ms(t1 - t0), ms(t2 - t1), ms(t3 - t2), calls, mem >> 10))
-}
-
-/// `!wt PATH.cwasm [ARGS...]`
-pub fn shell_cmd(arg: &str) {
-    let words = match crate::wasm::split(arg) {
-        Ok((w, _)) if !w.is_empty() => w,
-        _ => return println!("usage: !wt PATH.cwasm [ARGS...]  (T190 spike: a module precompiled by tools/wtc)"),
-    };
-    let (wp, nxe) = unsafe {
-        let (cr0, efer_lo): (u64, u32);
-        core::arch::asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
-        core::arch::asm!("rdmsr", in("ecx") 0xC000_0080u32, out("eax") efer_lo, out("edx") _, options(nomem, nostack));
-        (cr0 >> 16 & 1, efer_lo >> 11 & 1)
-    };
-    let mut r = Err(String::new());
-    crate::upy::on_stack(&mut || r = run(&words));
-    let line = match r {
-        Ok(s) => s,
-        Err(e) => e,
-    };
-    println!("\n[wt] {} (wasmtime 44.0.3, CR0.WP={} EFER.NXE={})", line, wp, nxe);
-    crate::log::record(b'I', &format!("wt {}: {}", words[0], line));
+    store.data_mut().h.finish();
+    let mem = inst.get_memory(&mut store, "memory").map_or(0, |m| m.data_size(&store) as u64);
+    Ok((code, msg, None, mem))
 }

@@ -985,6 +985,7 @@ dependencies = [
  "raw-cpuid",
  "rustls",
  "rustls-rustcrypto",
+ "sha2",
  "smoltcp",
  "spin 0.10.1",
  "uart_16550",

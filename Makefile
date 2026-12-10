@@ -69,7 +69,7 @@ ISO    := $(BUILD)/ringzero.iso
 QEMU   := qemu-system-x86_64 -enable-kvm -cpu host -M q35 -m $(GUEST_MEM) -smp 8 \
           -cdrom $(ISO) -boot d -serial stdio -display $(QEMU_DISPLAY) -no-reboot $(call DRIVE,$(DISK)) $(NET)
 
-.PHONY: kernel upy iso model disk wasm-apps xcc lua-src beta run-bios run-uefi run-remote run-local clean
+.PHONY: kernel upy iso model disk wasm-apps xcc cwasm lua-src beta run-bios run-uefi run-remote run-local clean
 .DELETE_ON_ERROR:
 
 # Qwen3.5-2B -> $(MODEL) and Qwen3-Embedding-0.6B -> $(EMBED) from Hugging Face, each skipped when the .asmbin
@@ -118,12 +118,16 @@ GPU_DIR := $(abspath $(BUILD)/gpu)
 GPU_PRE := bash gpu/build.sh $(GPU_DIR) $(NVIDIA_SRC) &&
 GPU_FEATURES := --features gpu
 endif
-# T190 spike: WASMTIME=1 adds the Wasmtime AOT runner (`!wt PATH.cwasm`, modules from tools/wtc)
+# T190: the shipped /bin apps run on Wasmtime from .cwasm files precompiled on this box (make cwasm, run by make
+# wasm-apps and make xcc) whose SHA-256 the kernel carries: build the apps first, then the ISO. Without a manifest the
+# kernel has no pinned modules and runs every program on wasmi. WASMTIME=0 builds the kernel without Wasmtime.
+WASMTIME ?= 1
+CWASM_DIR ?= $(BUILD)/cwasm
 ifeq ($(WASMTIME),1)
 GPU_FEATURES += --features wasmtime
 endif
 kernel: upy
-	$(GPU_PRE) cd kernel && RINGZERO_GPU_DIR="$(GPU_DIR)" RINGZERO_EDITION="$(EDITION)" RINGZERO_MANVEC="$(MANVEC_PATH)" RINGZERO_CONF_ASK="$(CONF_ASK)" RINGZERO_ROUNDS="$(ROUNDS)" RINGZERO_LAYOUT_STOP="$(LAYOUT_STOP)" RINGZERO_FAULTTEST="$(FAULTTEST)" cargo build --release -j 8 $(GPU_FEATURES)
+	$(GPU_PRE) cd kernel && RINGZERO_CWASM="$(if $(filter 1,$(WASMTIME)),$$(realpath -q $(abspath $(CWASM_DIR))/manifest.txt))" RINGZERO_GPU_DIR="$(GPU_DIR)" RINGZERO_EDITION="$(EDITION)" RINGZERO_MANVEC="$(MANVEC_PATH)" RINGZERO_CONF_ASK="$(CONF_ASK)" RINGZERO_ROUNDS="$(ROUNDS)" RINGZERO_LAYOUT_STOP="$(LAYOUT_STOP)" RINGZERO_FAULTTEST="$(FAULTTEST)" cargo build --release -j 8 $(GPU_FEATURES)
 
 # M5: MicroPython (MIT), fetched at a pinned tag + commit and turned into the ports/embed package that
 # kernel/build.rs compiles freestanding (config: kernel/upy/mpconfigport.h). Needs python3 on the build box.
@@ -198,6 +202,7 @@ wasm-apps: $(DISK)
 	mcopy -o -s -i $(DISK) $(WASM_DIR)/licenses/* ::/usr/share/licenses/
 	mmd -i $(DISK) ::/demo 2>/dev/null || true
 	mcopy -o -i $(DISK) tools/demo/* ::/demo/
+	$(CWASM_DISK)
 	mdir -i $(DISK) ::/bin
 
 # T184: the C compiler (XCC's wcc as /bin/cc.wasm, its headers in /usr/include, its libc in /usr/lib), built by
@@ -208,6 +213,18 @@ xcc: $(DISK)
 	J=$(J) tools/xcc.sh $(XCC_DIR)
 	for d in bin tmp usr usr/lib usr/share usr/share/licenses; do mmd -i $(DISK) ::/$$d 2>/dev/null || true; done
 	mcopy -o -s -i $(DISK) $(XCC_DIR)/root/bin $(XCC_DIR)/root/usr ::/
+	$(CWASM_DISK)
+
+# T190: every built /bin app (WASM_DIR) and cc.wasm (XCC_DIR), plus CWASM_EXTRA (test programs), precompiled to
+# CWASM_DIR with the manifest the kernel build pins (tools/cwasm.sh). make wasm-apps and make xcc run it and copy the
+# .cwasm files to /var/lib/ringzero/cwasm on the disk; rebuild the ISO after them.
+CWASM_EXTRA ?=
+cwasm:
+	tools/cwasm.sh $(CWASM_DIR) $(wildcard $(WASM_DIR)/*.wasm $(XCC_DIR)/root/bin/cc.wasm) $(CWASM_EXTRA)
+ifeq ($(WASMTIME),1)
+CWASM_DISK = $(MAKE) cwasm && for d in var var/lib var/lib/ringzero var/lib/ringzero/cwasm; do mmd -i $(DISK) ::/$$d 2>/dev/null || true; done && \
+	mcopy -o -i $(DISK) $(CWASM_DIR)/*.cwasm ::/var/lib/ringzero/cwasm/
+endif
 
 # T185: Lua 5.4 sources patched for wcc in /usr/src/lua, built on ringzero by the commands in LUA_DIR/cmds.txt
 # (tools/lua.sh). Needs make xcc on the same disk. docs/research/XCC.md, section Lua
@@ -233,10 +250,11 @@ beta: export SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null ||
 beta:
 	@for f in $(BETA_2B) $(BETA_4B) $(JUDGE); do test -f $$f || { echo "beta: missing $$f"; exit 1; }; done
 	mkdir -p $(BETA)
+	rm -f $(BETA)/disk.img
+	@# T190: the disk first, so the kernels pin the .cwasm files it carries
+	$(MAKE) wasm-apps DISK=$(BETA)/disk.img
 	$(MAKE) iso MODEL=2b QUANT=q8 MODEL_FILE=$(BETA_2B) ISO=$(BETA)/ringzero-beta-2b-q8.iso
 	$(MAKE) iso MODEL=4b QUANT=q4 MODEL_FILE=$(BETA_4B) ISO=$(BETA)/ringzero-beta-4b-q4.iso
-	rm -f $(BETA)/disk.img
-	$(MAKE) wasm-apps DISK=$(BETA)/disk.img
 	cd $(BETA) && sha256sum ringzero-beta-4b-q4.iso ringzero-beta-2b-q8.iso disk.img | tee SHA256SUMS
 
 run-bios: iso $(DISK)

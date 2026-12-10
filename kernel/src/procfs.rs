@@ -113,6 +113,22 @@ fn meminfo(o: &mut String) {
     for (k, v) in rows {
         let _ = writeln!(o, "{:<16}{:>10} kB", alloc::format!("{}:", k), v);
     }
+    // T190: what a stream of WASI runs could exhaust: heap, page tables, Wasmtime's code region
+    let (pt, pt_max) = crate::mem::pt_usage();
+    #[allow(unused_mut)]
+    let mut more = alloc::vec![("KernelHeapFree", crate::mem::heap_free() as u64 >> 10), ("PageTables", pt * 4), ("PageTablesMax", pt_max * 4)];
+    #[cfg(feature = "wasmtime")]
+    {
+        let (used, len, n) = crate::wt::code_usage();
+        more.extend([("WasmCode", len >> 10), ("WasmCodeUsed", used >> 10), ("WasmModules", n)]);
+    }
+    for (k, v) in more {
+        if k == "WasmModules" {
+            let _ = writeln!(o, "{:<16}{:>10}", alloc::format!("{}:", k), v);
+        } else {
+            let _ = writeln!(o, "{:<16}{:>10} kB", alloc::format!("{}:", k), v);
+        }
+    }
 }
 
 /// The drivers this kernel runs, one per line: "<kind> <driver>: <what it drives>".
