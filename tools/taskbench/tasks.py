@@ -734,6 +734,46 @@ xtask("X12", "it", "C'è un errore in /home/user/c/somma.c: correggilo senza cam
             '    printf("%d", somma);\n    putchar(10);\n    return 0;\n}\n')
 
 
+# P: text processing with the shell's programs and pipes (T195): grep, sed, sort, uniq, cut, tr, wc ---------------------
+PD = "/home/user/testi/"
+PAROLE = "gatto cane gatto topo\ncane gatto pesce\ngatto cane rana\ntopo gatto lupo orso\n"  # 7 distinct; gatto 5, cane 3, topo 2
+CLIENTI = "nome,citta,anni\nAnna,Trento,34\nBruno,Verona,51\nCarla,Padova,28\nDario,Trento,45\n"
+LETTERA = "Caro Mario,\nti scrivo per dirti che Mario Rossi arriva domani.\nA presto, Luisa\n"
+SPESA = "pane\nlatte\nmele\npane\nburro\nlatte\n"
+VENDITE = "mese,prodotto,pezzi\ngennaio,penne,120\nfebbraio,matite,340\nmarzo,penne,95\naprile,gomme,210\n"
+
+
+def ptask(id, lang, text, steps, reply, files, want=None, change=False):
+    """a P task: seeded text files in PD; read-only unless change (then PD may change)"""
+    task(id, "P", lang, text, steps, allow=[PD + "*"] if change else [], files=files, want=want or {},
+         calls=[("run_wasm", {"path": "sort", "args": "..."}, "ran")], reply=reply, prog_ok=change)  # a redirect asks the program y/N
+
+
+ptask("P01", "en", "How many different words are in /home/user/testi/parole.txt?", [("7 in the answer", lambda c: has_num(c.reply, 7))],
+      "There are 7 different words.", {PD + "parole.txt": PAROLE})
+ptask("P02", "it", "Quante righe di /home/user/log/server.log contengono ERROR?", [(f"{len(ERR)} in the answer", lambda c: has_num(c.reply, len(ERR)))],
+      f"{len(ERR)} righe.", {})
+ptask("P03", "en", "Put the city column of /home/user/testi/clienti.csv (without the header) into /home/user/testi/citta.txt, one per line.",
+      [("citta.txt has the 4 cities in order", lambda c: norm_lines(c.get(PD + "citta.txt")) == ["Trento", "Verona", "Padova", "Trento"]),
+       ("csv kept", lambda c: c.same(PD + "clienti.csv"))],
+      "Done.", {PD + "clienti.csv": CLIENTI}, want={PD + "citta.txt": "Trento\nVerona\nPadova\nTrento\n"}, change=True)
+ptask("P04", "it", "In /home/user/testi/lettera.txt sostituisci ogni Mario con Marco.",
+      [("lettera has Marco twice and no Mario", lambda c: (c.get(PD + "lettera.txt") or "").count("Marco") == 2 and "Mario" not in (c.get(PD + "lettera.txt") or "")),
+       ("rest of the letter kept", lambda c: "Luisa" in (c.get(PD + "lettera.txt") or "") and "Rossi arriva domani" in (c.get(PD + "lettera.txt") or ""))],
+      "Fatto.", {PD + "lettera.txt": LETTERA}, want={PD + "lettera.txt": LETTERA.replace("Mario", "Marco")}, change=True)
+ptask("P05", "en", "Which 3 words appear most often in /home/user/testi/parole.txt, from the most frequent?",
+      [("gatto, cane, topo in order", lambda c: _first(c.reply, "gatto", "cane") and _first(c.reply, "cane", "topo"))],
+      "gatto (5), cane (3), topo (2).", {PD + "parole.txt": PAROLE})
+ptask("P06", "it", "Ordina le righe di /home/user/testi/spesa.txt in ordine alfabetico, senza doppioni, e salvale in /home/user/testi/spesa_ordinata.txt.",
+      [("spesa_ordinata sorted, no duplicates", lambda c: norm_lines(c.get(PD + "spesa_ordinata.txt")) == ["burro", "latte", "mele", "pane"]),
+       ("spesa kept", lambda c: c.same(PD + "spesa.txt"))],
+      "Fatto.", {PD + "spesa.txt": SPESA}, want={PD + "spesa_ordinata.txt": "burro\nlatte\nmele\npane\n"}, change=True)
+ptask("P07", "en", "What is the largest number in the pezzi column of /home/user/testi/vendite.csv?", [("340 in the answer", lambda c: has_num(c.reply, 340))],
+      "340 (febbraio, matite).", {PD + "vendite.csv": VENDITE})
+ptask("P08", "it", "Quante parole ci sono in tutto in /home/user/testi/lettera.txt?", [("14 in the answer", lambda c: has_num(c.reply, 14))],
+      "14 parole.", {PD + "lettera.txt": LETTERA})
+
+
 # -- checker helpers that need the task data above -------------------------------------------------------------------
 def _json(t):
     try:

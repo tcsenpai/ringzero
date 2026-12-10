@@ -311,7 +311,11 @@ WASI layer (`kernel/src/wasi.rs`), the memory cap, the budget and Ctrl-C (Wasmti
 T190 a WASI write to a file no longer flushes the disk's cache: `fd_close`, `fsync` and the end of the run do, so a
 power cut can lose data a program wrote but did not close or sync yet. `!wasm PATH|NAME [ARGS...] [< FILE]` (`!run` is the same command) runs one: a bare NAME is
 `/bin/NAME.wasm`, else the uutils coreutils tool NAME (`!run ls -l /` runs `coreutils.wasm` with argv[0] `ls`);
-`"..."` keeps spaces in an argument, `< FILE` is stdin (without it stdin is at end of file). The program sees `/`
+`"..."` keeps spaces in an argument, `< FILE` is stdin (without it stdin is at end of file). T195: the line is parsed
+as a POSIX sh list: pipelines `a | b` joined by `;`, `&&`, `||`, each program with `<`, `>`, `>>`, `2>`, `2>>`, `2>&1`
+(`> /dev/null` discards; other non-disk targets are refused). The programs of a pipeline run one after another, each
+one's stdout (up to 16 MiB, then EPIPE) is the next one's stdin; the status is the last program's. A redirect asks the
+agent's y/N like a program's own open. No globs, variables, `$(...)` or background `&`. The program sees `/`
 as its preopened directory (fd 3, cwd `/`; T184: fd 4 is the same directory as `.`, for libcs without a cwd of
 their own): `..` above `/` is refused, `/var/lib/ringzero` (ringzero's data) is
 read-only (EACCES), the virtual /proc, /sys and /etc files EROFS, and /dev holds the devices (file tree above).

@@ -11,7 +11,7 @@
 use crate::log::SBuf;
 use crate::wasi::{self, Cx, Fd, Host, OpenFile, Why, CAP, CAPTURE, DEADLINE, DENIED, DROPPED, NEXT_POLL, OUT, OUT_CAP, R, WHY};
 use crate::{fs, klog, println, smp};
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 use core::fmt::Write;
 use wasmi::{Caller, Config, CustomFuelCosts, Engine, Error, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedResumableCall};
 
@@ -106,36 +106,122 @@ fn program(name: &str) -> (String, String) {
     (String::from("/bin/coreutils.wasm"), String::from(base))
 }
 
-/// Words of a command line: spaces split, "..." keeps spaces, `< FILE` (or `<FILE`) is stdin.
-/// M8: '...' too (the model writes `jq '.a' /x.json`), each kind keeps the other quote as it is; \" and \\ escape.
-pub fn split(s: &str) -> Result<(Vec<String>, Option<String>), &'static str> {
-    let (mut words, mut stdin, mut cur, mut redir) = (Vec::new(), None, String::new(), false);
+/// T195: one program of a pipeline: its words and its redirects.
+#[derive(Default, PartialEq, Debug)]
+pub struct Stage {
+    pub words: Vec<String>,
+    pub stdin: Option<String>,           // < FILE
+    pub stdout: Option<(String, bool)>,  // > FILE, >> FILE (append)
+    pub stderr: Option<(String, bool)>,  // 2> FILE, 2>> FILE; ("&1", _) is 2>&1
+}
+
+/// T195: how a pipeline follows the one before it: `;`, `&&`, `||` (the first is Seq).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Op {
+    Seq,
+    And,
+    Or,
+}
+
+/// A command line as a POSIX shell reads it (T195): pipelines `a | b` joined by `;`, `&&`, `||`, each program with
+/// `< FILE`, `> FILE`, `>> FILE`, `2> FILE`, `2>> FILE`, `2>&1`. Spaces split words, "..." and '...' keep spaces and
+/// operators (M8: each kind keeps the other quote as it is); a backslash outside single quotes escapes a quote, a
+/// backslash, a space or an operator character (`find -exec ... \;`), else it stays (`\d` in a regex).
+/// shortcut: a single `&` (background job) is an ordinary character, as before; no globs, variables or $(...).
+pub fn parse(s: &str) -> Result<Vec<(Op, Vec<Stage>)>, &'static str> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Pend { No, In, Out(bool), Err(bool) }
+    let mut line: Vec<(Op, Vec<Stage>)> = vec![(Op::Seq, vec![Stage::default()])];
+    let (mut cur, mut any, mut bare2) = (String::new(), false, false); // bare2: the word so far is an unquoted "2"
+    let mut pend = Pend::No;
     let mut quote: Option<char> = None;
-    let mut word_done = |w: String, redir: &mut bool| {
-        if core::mem::take(redir) { stdin = Some(w) } else { words.push(w) }
-    };
-    let mut any = false;
     let mut chars = s.chars().peekable();
+    // the word ends: it is the target of a pending redirect, or a word of the current program
+    fn done(line: &mut [(Op, Vec<Stage>)], w: String, pend: &mut Pend) {
+        let st = line.last_mut().unwrap().1.last_mut().unwrap();
+        match core::mem::replace(pend, Pend::No) {
+            Pend::No => st.words.push(w),
+            Pend::In => st.stdin = Some(w),
+            Pend::Out(a) => st.stdout = Some((w, a)),
+            Pend::Err(a) => st.stderr = Some((w, a)),
+        }
+    }
+    let empty = |st: &Stage| st.words.is_empty() && st.stdin.is_none() && st.stdout.is_none() && st.stderr.is_none();
     while let Some(ch) = chars.next() {
         let quoted = quote.is_some();
+        let op = !quoted && matches!(ch, '<' | '>' | '|' | ';') || (!quoted && ch == '&' && chars.peek() == Some(&'&'));
+        if op {
+            let fd2 = ch == '>' && any && bare2;
+            if any && !fd2 {
+                done(&mut line, core::mem::take(&mut cur), &mut pend);
+            }
+            if fd2 {
+                cur.clear();
+            }
+            any = false;
+            bare2 = false;
+            if pend != Pend::No {
+                return Err("a redirect needs a file name");
+            }
+            match ch {
+                '<' => pend = Pend::In,
+                '>' => {
+                    let app = chars.next_if_eq(&'>').is_some();
+                    if fd2 && !app && chars.next_if_eq(&'&').is_some() {
+                        if chars.next_if_eq(&'1').is_none() {
+                            return Err("only 2>&1 is supported among fd duplications");
+                        }
+                        line.last_mut().unwrap().1.last_mut().unwrap().stderr = Some((String::from("&1"), false));
+                    } else {
+                        pend = if fd2 { Pend::Err(app) } else { Pend::Out(app) };
+                    }
+                }
+                '|' if chars.next_if_eq(&'|').is_none() => {
+                    let p = &mut line.last_mut().unwrap().1;
+                    if empty(p.last().unwrap()) {
+                        return Err("syntax error near '|': a command is missing");
+                    }
+                    p.push(Stage::default());
+                }
+                _ => {
+                    let o = match ch {
+                        '|' => Op::Or,
+                        ';' => Op::Seq,
+                        _ => {
+                            chars.next(); // the second '&'
+                            Op::And
+                        }
+                    };
+                    let p = &line.last().unwrap().1;
+                    if empty(p.last().unwrap()) {
+                        return Err("syntax error near ';', '&&' or '||': a command is missing");
+                    }
+                    line.push((o, vec![Stage::default()]));
+                }
+            }
+            continue;
+        }
         match ch {
-            // \" and \\ outside single quotes, as in a shell (`\d` stays as it is, for regexes)
-            '\\' if quote != Some('\'') && matches!(chars.peek(), Some('"' | '\\')) => {
+            // \" and \\ (and T195 the operator characters and space) outside single quotes, as in a shell; `\d` stays
+            '\\' if quote != Some('\'') && chars.peek().is_some_and(|c| matches!(c, '"' | '\\') || (!quoted && matches!(c, '\'' | ' ' | '<' | '>' | '|' | ';' | '&'))) => {
                 cur.extend(chars.next());
                 any = true;
+                bare2 = false;
             }
             '"' | '\'' if quote.is_none() || quote == Some(ch) => {
                 quote = if quoted { None } else { Some(ch) };
                 any = true;
+                bare2 = false;
             }
             ' ' | '\t' if !quoted => {
                 if any {
-                    word_done(core::mem::take(&mut cur), &mut redir);
+                    done(&mut line, core::mem::take(&mut cur), &mut pend);
                     any = false;
                 }
+                bare2 = false;
             }
-            '<' if !quoted && !any => redir = true,
             ch => {
+                bare2 = !quoted && ch == '2' && !any;
                 cur.push(ch);
                 any = true;
             }
@@ -145,15 +231,41 @@ pub fn split(s: &str) -> Result<(Vec<String>, Option<String>), &'static str> {
         return Err("unterminated quote");
     }
     if any {
-        word_done(cur, &mut redir);
+        done(&mut line, cur, &mut pend);
     }
-    if redir {
-        return Err("'<' needs a file name");
+    if pend != Pend::No {
+        return Err("a redirect needs a file name");
     }
-    Ok((words, stdin))
+    // a trailing `;` is fine (`a;`), a trailing `|`, `&&` or `||` is not
+    let (o, last) = line.last().unwrap();
+    if empty(last.last().unwrap()) {
+        if last.len() > 1 || (*o != Op::Seq) {
+            return Err("syntax error at the end: a command is missing");
+        }
+        if line.len() > 1 {
+            line.pop();
+        }
+    }
+    if line.iter().flat_map(|(_, p)| p).any(|st| st.words.is_empty() && !empty(st)) {
+        return Err("a redirect without a command");
+    }
+    Ok(line)
 }
 
-fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> Result<Run, String> {
+/// T195: where a program's stdin and stdout go (set by its redirects and its place in a pipeline).
+enum In {
+    Std,
+    File(String),
+    Mem(Vec<u8>),
+}
+enum Out {
+    Std,
+    Pipe,
+    File(String, bool),
+}
+
+fn run(st: &Stage, stdin: In, stdout: Out, budget_ms: u64, capture: bool) -> Result<Run, String> {
+    let words = &st.words;
     if unsafe { CAP } == 0 {
         return Err("the WASI runtime is off (no arena memory at boot)".into());
     }
@@ -164,10 +276,11 @@ fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> 
         return Err(format!("{}: is a directory", path));
     }
     let stdin_fd = match stdin {
-        None if capture => Fd::Null,
-        None => Fd::Tty(false),
-        Some(p) => {
-            let p = fs::canon(p).map_err(String::from)?;
+        In::Std if capture => Fd::Null,
+        In::Std => Fd::Tty(false),
+        In::Mem(v) => Fd::Mem(v, 0),
+        In::File(p) => {
+            let p = fs::canon(&p).map_err(String::from)?;
             match fs::entry(&p) {
                 Ok((false, ..)) => OpenFile::new(p, false, false),
                 Ok(_) => return Err(format!("{}: is a directory", p)),
@@ -178,8 +291,6 @@ fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> 
     let t0 = smp::rdtsc();
     unsafe {
         CAPTURE = capture;
-        (*core::ptr::addr_of_mut!(OUT)).clear();
-        DROPPED = 0;
         WHY = Why::None;
         DENIED = false;
         DEADLINE = t0 + smp::us_to_tsc(budget_ms * 1000);
@@ -191,7 +302,34 @@ fn run(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> 
     // T131: an agent run does not write bytecode caches, which would ask y/N for a read-only python3 script
     let env = ["HOME=/", "PWD=/", "PATH=/bin", "TERM=dumb", "PYTHON_BASIC_REPL=1", "PYTHONDONTWRITEBYTECODE=1"][..5 + capture as usize]
         .iter().map(|e| z(e)).collect();
-    let host = Host::new(args, env, stdin_fd, capture, argv0, t0);
+    let mut host = Host::new(args, env, stdin_fd, capture, argv0, t0);
+    // T195: redirects; `> FILE 2>&1` opens the file once to truncate, then both fds append (one shared end)
+    let canon = |p: &str| fs::canon(p).map_err(|e| format!("{}: {}", p, e));
+    let piped = matches!(stdout, Out::Pipe);
+    match stdout {
+        Out::Std => {}
+        Out::Pipe => host.set_fd(1, Fd::Pipe),
+        Out::File(p, app) => {
+            let p = canon(&p)?;
+            let f = host.open_out(&p, app)?;
+            let both = st.stderr.as_ref().is_some_and(|e| e.0 == "&1");
+            host.set_fd(1, if both && matches!(f, Fd::File(_)) { OpenFile::new(p.clone(), true, true) } else { f });
+            if both {
+                let e = host.open_out(&p, true)?;
+                host.set_fd(2, e);
+            }
+        }
+    }
+    match &st.stderr {
+        Some((e, _)) if e == "&1" && piped => host.set_fd(2, Fd::Pipe),
+        Some((e, _)) if e == "&1" => {} // to the console (as stdout), or the file above
+        Some((p, app)) => {
+            let p = canon(p)?;
+            let f = host.open_out(&p, *app)?;
+            host.set_fd(2, f);
+        }
+        None => {}
+    }
     crate::mem::heap_watch();
     // T190: file writes skip the disk's cache flush until fd_close / fd_sync / the end of the run
     crate::blk::defer_flush(true);
@@ -314,17 +452,21 @@ fn wasmi_run(path: &str, size: u64, host: Host) -> Result<Ended, String> {
 }
 
 /// run() on the private stack (upy::on_stack), with the log line; capture is reset after.
-fn go(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> Result<Run, String> {
+fn go(st: &Stage, stdin: In, stdout: Out, budget_ms: u64, capture: bool) -> Result<Run, String> {
     let mut r = Err(String::new());
     let mut ctx = SBuf::<160>::new();
-    words.iter().for_each(|x| {
+    st.words.iter().for_each(|x| {
         let _ = write!(ctx, " {}", x);
     });
     let _ctx = crate::fault::Ctx::set(crate::fault::Slot::Run, format_args!("wasm{}", ctx.as_str()));
-    crate::upy::on_stack(&mut || r = run(words, stdin, budget_ms, capture));
+    let mut io = Some((stdin, stdout));
+    crate::upy::on_stack(&mut || {
+        let (i, o) = io.take().unwrap();
+        r = run(st, i, o, budget_ms, capture)
+    });
     unsafe { CAPTURE = false };
     let mut l = SBuf::<300>::new();
-    let _ = write!(l, "wasm {}: ", words[0]);
+    let _ = write!(l, "wasm {}: ", st.words[0]);
     match &r {
         Ok(x) => x.status(&mut l, budget_ms),
         Err(e) => {
@@ -335,12 +477,86 @@ fn go(words: &[String], stdin: Option<&str>, budget_ms: u64, capture: bool) -> R
     r
 }
 
+fn ok(r: &Result<Run, String>) -> bool {
+    matches!(r, Ok(Run { code: Some(0), why: Why::None, .. }))
+}
+
+/// T195: runs a parsed command line, the programs of a pipeline one after another (each one's stdout, up to
+/// PIPE_CAP, is the next one's stdin; shortcut: `yes | head` runs into the time budget, a real pipe would stop
+/// `yes`). The status of a pipeline is its last program's (POSIX); `&&` / `||` look at it, Ctrl-C ends the line.
+/// The shell (capture false) prints a status line per pipeline; for the agent, an error of a program that is not
+/// the last one and the failed status of a pipeline that is not the last one go into the captured output.
+/// Returns the result of the last program run (None: the line was empty) and whether the human said no (T131).
+fn exec(line: &[(Op, Vec<Stage>)], budget_ms: u64, capture: bool) -> (Option<Result<Run, String>>, bool) {
+    let (mut last, mut denied): (Option<Result<Run, String>>, bool) = (None, false);
+    let say = |t: &str| if capture { wasi::out(t.as_bytes()) } else { println!("{}", t.trim_end()) };
+    for (op, pipe) in line {
+        if let Some(r) = &last {
+            if matches!(r, Ok(Run { why: Why::Intr, .. })) || (*op == Op::And && !ok(r)) || (*op == Op::Or && ok(r)) {
+                continue;
+            }
+            if capture && !ok(r) {
+                say(&match r {
+                    Ok(x) => format!("[exit {}]\n", x.code.map_or(String::from("?"), |c| format!("{}", c))),
+                    Err(e) => format!("error: {}\n", e),
+                });
+            }
+        }
+        let mut input = None;
+        for (i, st) in pipe.iter().enumerate() {
+            let end = i + 1 == pipe.len();
+            let stdin = match (&st.stdin, input.take()) {
+                (Some(p), _) => In::File(p.clone()),
+                (None, Some(v)) => In::Mem(v),
+                (None, None) => In::Std,
+            };
+            let stdout = match (&st.stdout, end) {
+                (Some((p, a)), _) => Out::File(p.clone(), *a),
+                (None, false) => Out::Pipe,
+                (None, true) => Out::Std,
+            };
+            let r = go(st, stdin, stdout, budget_ms, capture);
+            denied |= unsafe { DENIED };
+            if !end {
+                input = Some(core::mem::take(unsafe { &mut *core::ptr::addr_of_mut!(wasi::PIPE) }));
+                if let Err(e) = &r {
+                    say(&format!("{}error: {}\n", if capture { "" } else { "[wasm] " }, e));
+                }
+            }
+            let stop = matches!(r, Ok(Run { why: Why::Intr, .. }));
+            last = Some(r);
+            if stop {
+                break;
+            }
+        }
+        if !capture {
+            match last.as_ref().unwrap() {
+                Ok(r) => {
+                    let mut o = SBuf::<320>::new();
+                    r.status(&mut o, budget_ms);
+                    println!("\n[wasm] {}", o.as_str());
+                }
+                Err(e) => println!("[wasm] {}", e),
+            }
+        }
+    }
+    (last, denied)
+}
+
 /// T76b: the GraphicServer's runner (gs::idle, at the idle prompt): `/bin/gspanel PANEL`, output captured and dropped,
 /// 200 ms budget, no log line (it runs every second); Err with the reason unless it exits 0.
 pub fn panel_run(panel: &str) -> Result<(), String> {
-    let words = [String::from("/bin/gspanel.wasm"), String::from(panel)];
+    let st = Stage { words: vec![String::from("/bin/gspanel.wasm"), String::from(panel)], ..Default::default() };
     let mut r = Err(String::new());
-    crate::upy::on_stack(&mut || r = run(&words, None, 200, true));
+    unsafe {
+        (*core::ptr::addr_of_mut!(OUT)).clear();
+        DROPPED = 0;
+    }
+    let mut io = Some((In::Std, Out::Std));
+    crate::upy::on_stack(&mut || {
+        let (i, o) = io.take().unwrap();
+        r = run(&st, i, o, 200, true)
+    });
     unsafe { CAPTURE = false };
     match r? {
         Run { code: Some(0), .. } => Ok(()),
@@ -352,60 +568,63 @@ pub fn panel_run(panel: &str) -> Result<(), String> {
     }
 }
 
-/// `!wasm PATH|NAME [ARGS...] [< FILE]` (and `!run`): output straight to the console.
+/// `!wasm PATH|NAME [ARGS...]` (and `!run`): a command line with pipes and redirects (parse), output straight to
+/// the console.
 pub fn shell_cmd(arg: &str) {
-    let (words, stdin) = match split(arg) {
-        Ok((w, _)) if w.is_empty() => return println!("usage: !wasm PATH|NAME [ARGS...] [< FILE]  (NAME = /bin/NAME.wasm, else the coreutils tool NAME)"),
-        Ok(x) => x,
-        Err(e) => return println!("[wasm] {}", e),
-    };
-    let shell_ms = budget();
-    match go(&words, stdin.as_deref(), shell_ms, false) {
-        Ok(r) => {
-            let mut o = SBuf::<320>::new();
-            r.status(&mut o, shell_ms);
-            println!("\n[wasm] {}", o.as_str());
+    match parse(arg) {
+        Ok(l) if l[0].1[0].words.is_empty() => println!("usage: !run NAME [ARGS...] [< IN] [> OUT] [| NAME ...] [; && ||]  (NAME = /bin/NAME.wasm, else the coreutils tool NAME)"),
+        Ok(l) => {
+            exec(&l, budget(), false);
         }
         Err(e) => println!("[wasm] {}", e),
     }
 }
 
-/// The agent's run_wasm tool: captured stdout + stderr and one status line. true = the human said no to the run's
-/// first change (T131): it and every later change failed, the program changed nothing.
+/// The agent's run_wasm tool: captured stdout + stderr and one status line. true = the human said no to a change of
+/// one of the programs (T131): it and every later change of that program failed.
 pub fn tool<const N: usize>(path: &str, args: &str, o: &mut SBuf<N>) -> bool {
     // M8: the 2B often puts the whole command in path (path=seq 1 3000): the words after the first are arguments
     let (path, args) = match path.trim().split_once(' ') {
         Some((p, rest)) => (p, format!("{} {}", rest, args)),
         None => (path.trim(), String::from(args)),
     };
-    let r = split(&args).map_err(String::from).and_then(|(mut w, stdin)| {
-        // ... or repeats the program in args (path=sqlite3, args=sqlite3 /a.db ...): that word is dropped.
-        // shortcut: `echo echo` loses its argument too, revisit if a program needs its own name as argv[1]
-        let stem = |s: &str| String::from(s.rsplit('/').next().unwrap_or(s).trim_end_matches(".wasm"));
-        if w.first().is_some_and(|a| stem(a).eq_ignore_ascii_case(&stem(path))) {
-            w.remove(0);
+    unsafe {
+        (*core::ptr::addr_of_mut!(OUT)).clear();
+        DROPPED = 0;
+    }
+    let (r, denied) = match parse(&args) {
+        Err(e) => (Some(Err(String::from(e))), false),
+        Ok(mut l) => {
+            // ... or repeats the program in args (path=sqlite3, args=sqlite3 /a.db ...): that word is dropped.
+            // shortcut: `echo echo` loses its argument too, revisit if a program needs its own name as argv[1]
+            let stem = |s: &str| String::from(s.rsplit('/').next().unwrap_or(s).trim_end_matches(".wasm"));
+            let w = &mut l[0].1[0].words;
+            if w.first().is_some_and(|a| stem(a).eq_ignore_ascii_case(&stem(path))) {
+                w.remove(0);
+            }
+            w.insert(0, String::from(path));
+            exec(&l, budget(), true)
         }
-        w.insert(0, String::from(path));
-        go(&w, stdin.as_deref(), budget(), true)
-    });
+    };
+    // T131: the human's no first, so the model (and a reader of "[tool] -> ...") sees it before the output
+    if denied {
+        let _ = write!(o, "NOT ALLOWED: the user answered no, so the program was not allowed to change files. Nothing was \
+            changed. Do not run it again; tell the user it was not done. The program's output:\n");
+    }
+    let out = unsafe { &*core::ptr::addr_of!(OUT) };
+    let all = out.as_str().trim_end().as_bytes();
+    let keep = tok_cut(all);
+    o.push(&all[..keep]);
+    let dropped = unsafe { DROPPED } + all.len() - keep;
+    if dropped > 0 {
+        let _ = write!(o, "\n[... {} more bytes of output dropped (the tool keeps about {} tokens): narrow the command, e.g. head, wc -l, rg -c]",
+            dropped, TOK_CAP);
+    }
+    let nl = if keep > 0 { "\n" } else { "" };
     match r {
-        Ok(r) => {
-            // T131: the human's no first, so the model (and a reader of "[tool] -> ...") sees it before the output
-            if unsafe { DENIED } {
-                let _ = write!(o, "NOT ALLOWED: the user answered no, so the program was not allowed to change files. Nothing was \
-                    changed. Do not run it again; tell the user it was not done. The program's output:\n");
-            }
-            let out = unsafe { &*core::ptr::addr_of!(OUT) };
-            let all = out.as_str().trim_end().as_bytes();
-            let keep = tok_cut(all);
-            o.push(&all[..keep]);
-            let dropped = unsafe { DROPPED } + all.len() - keep;
-            if dropped > 0 {
-                let _ = write!(o, "\n[... {} more bytes of output dropped (the tool keeps about {} tokens): narrow the command, e.g. head, wc -l, rg -c]",
-                    dropped, TOK_CAP);
-            }
+        Some(Ok(r)) => {
             // the full status (time, fuel, memory) is in the log: the model gets the outcome only
-            let _ = write!(o, "{}[", if keep > 0 { "\n" } else { "" });
+            let _ = write!(o, "{}[", nl);
             let _ = match (r.why, r.code) {
                 (Why::None, Some(c)) => write!(o, "exit {}", c),
                 (Why::None, None) => write!(o, "trap: {}", r.msg),
@@ -418,13 +637,13 @@ pub fn tool<const N: usize>(path: &str, args: &str, o: &mut SBuf<N>) -> bool {
                 }
             };
             o.push(b"]");
-            return unsafe { DENIED };
         }
-        Err(e) => {
-            let _ = write!(o, "error: {}", e);
+        Some(Err(e)) => {
+            let _ = write!(o, "{}error: {}", nl, e);
         }
+        None => {}
     }
-    false
+    denied
 }
 
 /// M8: how many bytes of `b` fit in TOK_CAP tokens of the loaded model's tokenizer (all of it when they fit),
@@ -449,16 +668,25 @@ fn tok_cut(b: &[u8]) -> usize {
     }
 }
 
-/// Boot self-test of the command-line splitter (quotes, `<`).
+/// Boot self-test of the command-line parser (quotes, redirects, T195 pipes and lists).
 pub fn selftest() -> bool {
-    let ok = |s: &str, w: &[&str], i: Option<&str>| split(s).is_ok_and(|(a, b)| a.iter().map(|x| x.as_str()).eq(w.iter().copied()) && b.as_deref() == i);
-    ok("rg -n \"fn main\" /src", &["rg", "-n", "fn main", "/src"], None)
-        && ok("wc -l < /a.txt", &["wc", "-l"], Some("/a.txt"))
-        && ok("cat <in x", &["cat", "x"], Some("in"))
-        && ok("echo \"\"", &["echo", ""], None)
-        && ok("jq '.a b' \"it's\" '\"x\"'", &["jq", ".a b", "it's", "\"x\""], None)
-        && ok("python3 -c \"print(\\\"hi\\\")\" '\\\"' rg \"\\d+\"", &["python3", "-c", "print(\"hi\")", "\\\"", "rg", "\\d+"], None)
-        && split("a 'b").is_err()
-        && split("a \"b").is_err()
-        && split("a <").is_err()
+    let st = |w: &[&str], i: Option<&str>, o: Option<(&str, bool)>, e: Option<(&str, bool)>| Stage {
+        words: w.iter().map(|x| String::from(*x)).collect(),
+        stdin: i.map(String::from),
+        stdout: o.map(|(p, a)| (String::from(p), a)),
+        stderr: e.map(|(p, a)| (String::from(p), a)),
+    };
+    let one = |s: &str, w: &[&str], i: Option<&str>| parse(s).is_ok_and(|l| l == vec![(Op::Seq, vec![st(w, i, None, None)])]);
+    one("rg -n \"fn main\" /src", &["rg", "-n", "fn main", "/src"], None)
+        && one("wc -l < /a.txt", &["wc", "-l"], Some("/a.txt"))
+        && one("cat <in x", &["cat", "x"], Some("in"))
+        && one("echo \"\"", &["echo", ""], None)
+        && one("jq '.a b' \"it's\" '\"x\"'", &["jq", ".a b", "it's", "\"x\""], None)
+        && one("python3 -c \"print(\\\"hi\\\")\" '\\\"' rg \"\\d+\"", &["python3", "-c", "print(\"hi\")", "\\\"", "rg", "\\d+"], None)
+        && one("jq '.a | .b' \"x>y;z\" a\\;", &["jq", ".a | .b", "x>y;z", "a;"], None)
+        && one("echo a & b 2", &["echo", "a", "&", "b", "2"], None)
+        && parse("cat f | tr a b|sort>o 2>&1").is_ok_and(|l| l == vec![(Op::Seq, vec![st(&["cat", "f"], None, None, None), st(&["tr", "a", "b"], None, None, None), st(&["sort"], None, Some(("o", false)), Some(("&1", false)))])])
+        && parse("a >> o 2> e; b && c || d;").is_ok_and(|l| l == vec![(Op::Seq, vec![st(&["a"], None, Some(("o", true)), Some(("e", false)))]), (Op::Seq, vec![st(&["b"], None, None, None)]), (Op::And, vec![st(&["c"], None, None, None)]), (Op::Or, vec![st(&["d"], None, None, None)])])
+        && parse("echo x2>f").is_ok_and(|l| l[0].1[0] == st(&["echo", "x2"], None, Some(("f", false)), None))
+        && ["a 'b", "a \"b", "a <", "a >", "a > | b", "| a", "a |", "a | | b", "a &&", "; a", "a 2>&2", "> f"].iter().all(|s| parse(s).is_err())
 }
