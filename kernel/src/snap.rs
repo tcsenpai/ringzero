@@ -25,6 +25,7 @@ const CTX_DN_ZERO_BYTES: usize = 496;
 const CHUNK: usize = 1 << 20;
 const MAX_CHUNKS: usize = 1024;
 const POOL_MIB: usize = 1024;
+const RESERVE_MIB: usize = 64;
 const NIL: u16 = u16::MAX;
 const ROOT: u16 = 0;
 const MAX_NODES: usize = 256;
@@ -548,14 +549,17 @@ fn goto(n: u16) -> bool {
 /// Boot: allocate the pool (touched once here) and save the prefilled prefix as root #0 on "main".
 pub fn init_root(pos: u64) -> u64 {
     let s = st();
-    let mut mib = POOL_MIB;
-    while mib >= 64 {
+    // F42: the largest pool that fits (up to POOL_MIB), leaving RESERVE_MIB for later boot allocations (virtio
+    // queues); halving from 1024 gave the 4B 512 MiB once the Wasmtime code region took 192 MiB of the arena.
+    let free = crate::mem::free() as usize / CHUNK;
+    let mut mib = POOL_MIB.min(free.saturating_sub(RESERVE_MIB + 2));
+    if mib >= 64 {
         let p = crate::mem::sys_mmap_anon((mib * CHUNK + CHUNK) as u64);
         if (p as i64) > 0 {
             s.pool = ((p as usize + CHUNK - 1) & !(CHUNK - 1)) as *mut u8; // chunk-aligned
-            break;
         }
-        mib /= 2;
+    } else {
+        mib = 0;
     }
     assert!(!s.pool.is_null(), "snapshot pool: arena full");
     (s.n_chunks, s.cap) = (mib, mib);

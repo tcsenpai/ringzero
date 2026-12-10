@@ -153,11 +153,9 @@ for the desktop. For the 2B use `ringzero-0.2.0-2b-q8.iso` and `-m 6G`. Then typ
 
 ## Known limits
 
-- **Smaller snapshot pool on the 4B**: the Wasmtime code region takes 192 MiB, and the 4B in 8 GB now gets a
-  512 MiB snapshot pool instead of 1024 MiB (MemAvailable 1065 MiB after boot, 0.1.3: 751 MiB). Each point takes
-  about 51 MiB, so in a test session of 10 agent turns and 6 programs the pool was full after the 7th point: later
-  turns are not saved, so `/undo` cannot reach them and Ctrl-C loses them, until `/drop` frees room.
-  The 2B in 6 GB keeps its 1024 MiB pool and 496 MiB available after boot and six programs (0.1.3 after boot: 694 MiB).
+- **Smaller snapshot pool on the 4B**: the Wasmtime code region takes 192 MiB, so the 4B in 8 GB gets an 899 MiB
+  snapshot pool instead of 1024 MiB (the pool now takes what fits instead of halving to 512 MiB). Each point takes
+  about 52 MiB: 10 agent turns used 634 MiB (11 points), about 16 points fit. The 2B in 6 GB keeps its 1024 MiB pool.
 - After that 4B session the boot cache (111 MiB) and the hibernation image (106 MiB, 7 points) took 216 MiB of the
   2 GiB disk: 1806 MiB free before, 1590 MiB after. On a 512 MiB disk the same session left 57 MiB free.
 - **The agent is weak at C**: the 0.1.3 models were not trained for the compiler (2 of 12 C tasks done on the 2B).
