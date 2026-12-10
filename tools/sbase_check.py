@@ -130,7 +130,8 @@ def score(work, log):
         i += 1
         out = []
         while i < len(lines) and not lines[i].startswith("[wasm] "):
-            out.append(lines[i])
+            if not lines[i].startswith("wt: "):  # the kernel's first-load line for a .cwasm
+                out.append(lines[i])
             i += 1
         st = lines[i] if i < len(lines) else ""
         m = re.match(r"\[wasm\] exit (-?\d+) in ", st)
