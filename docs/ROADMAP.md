@@ -1,6 +1,6 @@
 # Roadmap
 
-Generated from the mycelium plan (`myc list --all`), 2026-12-08.
+Generated from the mycelium plan (`myc list --all`), 2026-12-10.
 
 ```text
 
@@ -25,6 +25,11 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-08.
 │   └── ✓ 🟢 Systemist outside ringzero: public tool-calling benchmark, stock vs systemist (2B, 4B)
 ✓ 🟠 2B systemist: fix the chained regression (7 to 5 of 9 fast) before 0.1.2
 ✓ 🟠 LoRA 4B systemist: tool-call fine-tune of Qwen3.5-4B (q4) for the 0.1.2 release
+✓ 🟢 T76a GraphicServer core: surfaces, damage compositing, console as center panel
+│   ├── ✓ 🟢 T76b GraphicServer clients: /dev/gs command stream, sysmon, events/net, file browser panels
+│   └── ✓ 🟢 T76c GraphicServer input and app tabs: PS/2 mouse, focus, clicks, WASI apps as center tabs
+│       ├── ○ 🔵 GraphicServer: dock a small WASI app into a side slot instead of a system panel [E3]
+│       └── ○ 🔵 GraphicServer: agent tool open_app and /proc/gs/apps in the agent's view [E3]
 ✓ 🟢 T139 tokenizer 8192-byte cap check (upstream #111)
 ✓ 🟢 T138 port upstream llm.asm #107 kv-prefetch
 ✓ 🟢 Port upstream llm.asm prefill/SMP/COM1 changes (Dec 2)
@@ -34,7 +39,7 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-08.
 ✓ 🔴 Release fixes from the user's manual test [E1]
 │   └── ✓ 🔴 Beta release (today, 2026-11-27) [E1]
 │       ├── ✓ 🟢 After the beta: tell llm.asm and ProbeLogits authors about ringzero [E1]
-│       ├── ○ 🟢 POSIX shell or a compiler on ringzero (post-beta study) [E1]
+│       ├── ✓ 🟠 C compiler on ringzero: XCC (wcc) fully supported [E1]
 │       ├── ✓ 🟠 Unix compatibility layer (design principle) [E1]
 │       └── ✓ 🟢 Release cadence: post-beta updates, then weekly [E1]
 ✓ 🔴 M0 scaffold: Limine boot + Rust hello [E1]
@@ -58,7 +63,7 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-08.
 │               │       │   │       └── T51: Beta release (today, 2026-11-27) (circular)
 │               │       │   └── ✓ 🟠 M4.8c Precomputed document states [E1]
 │               │       ├── ✓ 🟠 M4.7b Hibernate the agent: snapshots to disk [E1]
-│               │       ├── ○ 🟠 Kernel event bus to the agent (deterministic perimeter) [E1]
+│               │       ├── ✓ 🟠 Kernel event bus to the agent (deterministic perimeter) [E1]
 │               │       ├── ✓ 🟠 Built-in OS manual in memory [E1]
 │               │       │   ├── T34: Beta release gate (circular)
 │               │       │   └── ✓ 🟢 Manual vectors baked into the kernel binary (build flag, default on) [E1]
@@ -73,6 +78,15 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-08.
 │                   └── ✓ 🟢 M5b WASI runtime [E1]
 │                       └── ✓ 🟢 M8 Demo apps on ringzero (Python + WASM) [E1]
 │                           └── T34: Beta release gate (circular)
+✓ 🟠 XCC 1: host spike, cc.wasm built and compiling hello.c under wasmtime [E1]
+│   └── ✓ 🟠 XCC 2: cc.wasm on ringzero, WASI gaps closed, XCC wasm tests pass on the OS [E1]
+│       ├── ✓ 🟠 XCC 3: Lua as the first real app, built on ringzero with cc.wasm [E1]
+│       │   └── ✓ 🟠 Systemist knows XCC: compile/run routines as agent tools, training records, manual [E1]
+│       │       └── ✓ 🟠 WASM speed stage 0: baseline benchmark, wasmi config, XCC libc allocator + preprocessor [E1]
+│       │           └── ✓ 🟠 WASM speed stage 1: Wasmtime no_std with host-precompiled .cwasm for shipped /bin apps (incl. cc.wasm), wasmi kept for on-OS builds [E1]
+│       │               └── ✓ 🟠 Docs pass after WASM stage 1: everything updated (README, INFO, MANUAL + vectors, site, specs, CHANGELOG, skills) [E1]
+│       │                   └── ○ 🟠 Release 0.2.0 (apps-themed name): prepare and ship when WASM stage 1 is fully in [E1]
+│       └── T187: Systemist knows XCC: compile/run routines as agent tools, training records, manual (circular)
 ✓ 🟠 Release 0.1.3 Think Twice [E1]
 ✓ 🟠 Kernel page fault on binary tool output + unfinished write_file (found by T99) [E1]
 ✓ 🟠 Goal-check judge spike: decider-0.8b vs 4B self-check on EVAL v2 turns (T49 use case) [E1]
@@ -108,6 +122,8 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-08.
 │   │   └── ✓ 🟠 Embedder in kernel: Qwen3-Embedding-0.6B next to Qwen3.5-2B [E1]
 │   │       └── T12: M4.5 agentd: deterministic context and memory subsystem (circular)
 │   └── ✓ 🟢 Rename aios to ringzero [E1]
+✓ 🟢 Study: faster WASI apps (wasmtime no_std AOT vs native ELF ring 3 vs in-kernel JIT) [E1]
+✓ 🟢 Skill: cross-compile and ship a prebuilt WASI app for ringzero [E1]
 ✓ 🟢 End-of-turn outcome metric for EVAL v2 (score the turn, not only the first call), then judge on/off by outcome [E1]
 ✓ 🟢 Goal-judge hint: 'ask the user' when the decider picks only-asked/answered or the request lacks info [E1]
 │   └── ✓ 🔵 Few-shot edge-case examples in the system prompt (ask_user, no-call, files_rm) [E1]
@@ -153,9 +169,10 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-08.
 ✓ 🟢 Embedder fine-tune: training run + gate (user go) [E2]
 ✓ 🟢 Embedder fine-tune for recall: scaffold + data (training later) [E2]
 ○ 🔵 Embedder fine-tune run 2: cleaner data v3 + general pairs, stay close to base [E2]
+○ 🔵 Implement a real browser [E3]
 ○ 🔵 USB input for real PCs: xHCI + HID (keyboard, mouse) [E3]
-○ 🔵 GUI spike: /dev/fb0 + /dev/input/mice + a WASI window with the agent chat (QEMU) [E3]
-│   └── ○ 🔵 GUI basic desktop: windows, file manager, editor, /proc gauges [E3] [blocked by T76]
+✓ 🔵 GUI spike: /dev/fb0 + /dev/input/mice + a WASI window with the agent chat (QEMU) [E3]
+│   └── ○ 🔵 GUI basic desktop: windows, file manager, editor, /proc gauges [E3]
 ✓ 🔵 ARM engine: batched prefill, tokenizer, sampler, CPU feature checks, Android build and phone run [E4]
 ✓ 🔵 ARM spike: NEON Q4_0/Q8_0 matmul, then a full 2B forward on Apple Silicon [E4]
 ○ 🔵 SME kernels for prefill/batches (M4-class hardware) [E5]
@@ -175,6 +192,42 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-08.
 │   └── T91: Android: i8mm batch kernel (smmla) for prefill and multi-stream (circular)
 ✓ 🟢 Jetson spike: arm/ engine on the Xavier NX + bare-metal boot feasibility [E7]
 ○ 🔵 Jetson bare-metal: parked (stage 0 QEMU test, then USB boot) [E7]
+✓ 🟠 Phase 1: virtio-net, smoltcp, DHCP, net core; ip addr, ping, /proc/net/dev, /sys/class/net [E8]
+│   └── ✓ 🟠 Phase 2: DNS, TCP, HTTP/1.1 client: curl http, curl -o [E8]
+│       ├── ✓ 🟠 Phase 3: TLS (rustls no_std), curl https [E8]
+│       └── ✓ 🟠 Phase 4: sockets for WASI programs and MicroPython (/dev/tcp style) [E8]
+✓ 🟢 Re-vendor upstream llm.asm #153 thread pool, #137+#134 AVX-512 prefill [E8]
+○ 🟢 E8 risks: y/N before data leaves the machine (POST, socket writes by agent runs) [E8]
+○ 🟢 E8 risks: network text counts as read text for the turn gate (taint) [E8]
+○ 🟢 E8 risks: agent network tools + systemist training records [E8]
+✓ 🟠 Check AVX-512 (avx512f, avx512_vnni, avx512bw) on every fleet host [E9]
+│   └── ✓ 🟠 Try upstream #134 + #137: single float step per block, AVX-512 VNNI prefill [E9]
+│       └── ✓ 🟢 Decide and merge the E9 winners, docs and credits [E9]
+✓ 🟠 Bench baseline: prefill and decode tok/s, 2B q8 and 4B q4, on a quiet fleet host [E9]
+│   ├── ✓ 🟠 Try upstream #153: dynamic-chunk thread pool + latch fix [E9]
+│   │   └── T156: Decide and merge the E9 winners, docs and credits (circular)
+│   └── T155: Try upstream #134 + #137: single float step per block, AVX-512 VNNI prefill (circular)
+○ 🟢 Port upstream #171 Q8 -128 weight-edge tests to ringzero's Q8/Q4 kernels [E9]
+○ 🟢 Pick a test machine and boot the ISO on it (USB stick, BIOS and UEFI) [E10]
+│   ├── ○ 🟢 USB keyboard: xHCI + HID boot keyboard (upstream #94, #119) [E10] [blocked by T157]
+│   └── ○ 🟢 Disk on metal: NVMe or AHCI driver (not in upstream, from scratch) [E10] [blocked by T157]
+○ 🟢 E8: real NIC drivers (upstream e1000, RTL8168, I219) [E10]
+○ 🔵 topology-aware placement [E10]
+○ 🔵 MT bare-metal thread counts [E10]
+○ 🔵 cpupm: real MHz (APERF/MPERF), turbo, HWP, EIST (upstream 02-baremetal-os/cpupm.asm) [E10]
+○ 🟢 Q4_K matmul kernel for the Qwen3.5 per-slot format (upstream #64 matmul_q4k_range) [E11]
+│   └── ○ 🟢 imatrix collection and Q4_K export for the 4B systemist [E11] [blocked by T161]
+│       └── ○ 🟢 In-OS eval: Q4_K 4B vs Q4_0 4B (dev fast/hand, TASKBENCH, KLD) [E11] [blocked by T162]
+✓ 🟠 GPU A2: agent and chat on the GPU engine (state save/restore or re-prefill) [E12]
+✓ 🟠 GPU A0: upstream nvidia-ga10x ISO go/no-go on the 3080 Mobile [E12]
+│   └── ✓ 🟠 GPU A1: port nvidia_ga10x into ringzero, full forward on GPU for the 2B [E12]
+│       └── ○ 🟢 GPU B: RTX 4060 (Ada) from upstream PR #122, fixed for AD107 [E12]
+│           └── ✓ 🟠 GPU release variants: GPU per target gen and/or autodetect, NoGPU with CPU autodetect or CPU-type flag [E12] [blocked by T167]
+✓ 🟠 MT1: core partition with per-phase policy (prefill vs decode thread count, parked rest) [E13]
+│   └── ✓ 🟠 MT2: generic job kind on the worker pool (fn pointer over a range) [E13]
+✓ 🟢 embedder batched prefill [E13]
+✓ 🟢 MT3 assessment: CPU work during GPU decode (background stream, net, embedder on APs) [E13]
+✓ 🟢 MT5: core topology (CPUID 0x1F/0xB, x2APIC ids, SMT siblings, P/E cores) for job placement [E13]
 
-ℹ️ 142 task(s) shown
+ℹ️ 192 task(s) shown
 ```
