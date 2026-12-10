@@ -28,6 +28,10 @@ for r in $REPOS; do ls "$HFM/$r"/*.safetensors "$HFM/$r/lora/adapter_model.safet
   || die "no staged weights in $HFM/$r (merged *.safetensors and lora/)"; done
 ASM="models/systemist-4b-q4_0mlp-v4.asmbin models/systemist-2b-q8_0-v3.asmbin models/decider-0.8b-judge-q8_0-v3.asmbin
      models/qwen3-embed-0.6b-q8_0-v3.asmbin"
+# The 4B file name says v4 but the shipped file is v3 format; an older real v4 export boots to model_init -6.
+SHA4B=00353d93802be07b402e23cc7383cd62f82044098983fea8e90924c2af2084c1
+[ "$(sha256sum < models/systemist-4b-q4_0mlp-v4.asmbin | cut -d' ' -f1)" = "$SHA4B" ] \
+  || die "models/systemist-4b-q4_0mlp-v4.asmbin is not the shipped 4B (sha256 $SHA4B)"
 
 OUT=build/release-$V
 rm -rf "$OUT"
