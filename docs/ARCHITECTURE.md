@@ -33,7 +33,7 @@ flowchart TB
         MEM["mem.rs<br/>bump arena, lower-half identity map,<br/>uncached MMIO map, 192 MiB kernel heap (linked_list_allocator,<br/>low-heap flag for wasm runs, M8),<br/>wasm slot: one linear memory, realloc in place (M5b)"]
         BLK["blk.rs: virtio-blk (virtio-drivers)<br/>PCI config via 0xCF8, BARs identity-mapped UC,<br/>DMA bounce ring in the arena, polling,<br/>byte stream for fatfs, 1-sector cache, write-through,<br/>1 MiB read-ahead on sequential reads (M4.8c)"]
         FS["fs.rs: FAT32 at / (fatfs 0.4, alloc)<br/>path checks (absolute, no '..', 255 B), 64 KiB writes,<br/>ls cat write mkdir -p rm [-r] df sync (unmount + remount),<br/>append, truncate, streamed read/write, walk, mtime from the RTC"]
-        PROC["procfs.rs: /proc (T54)<br/>read-only virtual files generated at read time:<br/>cpuinfo, meminfo, uptime, version, devices, kmsg, mounts,<br/>judge (T109), bus/pci/devices (PCI bus 0 via 0xCF8); writes -> EROFS"]
+        PROC["procfs.rs: /proc (T54)<br/>read-only virtual files generated at read time:<br/>cpuinfo, meminfo, uptime, version, devices, kmsg, mounts,<br/>judge (T109), tools (loaded manifest tools), bus/pci/devices (PCI bus 0 via 0xCF8); writes -> EROFS"]
         SYSFS["sysfs.rs: /sys (T55)<br/>class/block/vda, bus/pci/devices/ADDR,<br/>devices/system/cpu, power/state (disk -> hibernate)"]
         DEVFS["devfs.rs: /dev (T55)<br/>null, zero, random, urandom, tty, console, vda"]
         LAY["layout.rs (T55)<br/>/var/lib/ringzero paths, migration of a 0.1 disk<br/>(copy, verify, marker, remove), /etc/hostname,<br/>virtual os-release + passwd, /tmp clean"]
@@ -54,6 +54,7 @@ flowchart TB
         MUL["multi.rs: multi-stream decode (M4.8a)<br/>3 extra streams (4096 positions, own KV + DeltaNet),<br/>memory lent by the snapshot pool while open,<br/>fork the agent's context, step(rows of any stream),<br/>background stream for consolidation, /multi"]
         SNAP["snap.rs: state snapshots<br/>point tree (delta nodes), 1 GiB pool of 1 MiB chunks,<br/>undo / redo / retry, branches, saves, /tree,<br/>thinning + replay (batched), eviction,<br/>boot snapshot cache (/var/lib/ringzero/bootsnap.bin, 35 MiB),<br/>hibernation image: tree + pool chunks, state hash"]
         GRAM["gram.rs: tool-call grammar (M4.7a)<br/>byte automaton from the tool schemas (names, keys,<br/>enums, integers, required, closing tags),<br/>vocab trie: ids sorted by bytes + prefix lengths (1.2 MiB),<br/>check the pick; on a reject logits -> -inf, pick again;<br/>T39: draft(): the text the grammar implies up to the<br/>model's next choice, tokenized, as the speculative draft;<br/>T28: at a decision token (tool name, optional parameter,<br/>enum, integer) the margin p1 - p2 of the softmax over the<br/>allowed tokens, read from the pick's logits row"]
+        TLS["tools.rs: typed program tools<br/>manifests /var/lib/ringzero/tools/NAME.tool read at boot<br/>(at most 8: name, /bin program, effects, 4 typed params),<br/>-> tool specs + JSON lines, skipped ones with the reason;<br/>exec: values -> argv, effects none / writes / asks -> wasm gate"]
         DOC["docstate.rs: document states (M4.8c)<br/>/read PATH: file as a user turn + fixed reply,<br/>state of its tokens (ids, KV rows, R) cached in<br/>/var/lib/ringzero/cache/docs, key = boot key +<br/>context ids + file ids; 512 MiB cap, LRU"]
         HIB["hib.rs: hibernation (M4.7b)<br/>/hibernate, !poweroff, disk to /sys/power/state<br/>-> /var/lib/ringzero/hib/image.bin<br/>(tree, chunks, transcript, settings),<br/>resume at boot when the key matches"]
         EMB["embed.rs: second model<br/>Qwen3-Embedding g_ctx saved + swapped per call (+ matmul fp16 mode),<br/>embed(text, is_query): Instruct prefix, + endoftext,<br/>last-token x * w_final, Matryoshka dim, L2"]
@@ -126,6 +127,10 @@ flowchart TB
     SNAP -- "bootsnap.bin, hib/image.bin" --> FS
     LLM -- "after <tool_call>: fix(pick) per token,<br/>draft() before each verify (T39)" --> GRAM
     AG -. "tool schemas (SPECS)" .-> GRAM
+    FS -- "boot: read the manifests" --> TLS
+    TLS -. "manifest specs: grammar and prompt<br/>(18 built-in + up to 8 tools)" .-> GRAM & AG
+    AG -- "call of a manifest tool" --> TLS
+    TLS -- "/proc/tools: loaded and skipped" --> PROC
     GRAM -- "-inf on rejected logits, vocab bytes" --> TR
     SH -- "!set constrain on|off,<br/>!set confidence on|off" --> GRAM
     GRAM -- "last_conf(): min margin of the call (T28)<br/>-> [confidence] line, band: run / log / y/N first" --> AG
@@ -214,6 +219,7 @@ flowchart TB
     WRT -- "sys_mmap_anon, set_wasm_slot" --> MEM
     SH -- "!wasm PATH|NAME ARGS [< FILE], !run" --> WRT
     AG -- "run_wasm tool (10 s budget, 6 KiB output)" --> WRT
+    TLS -- "manifest tool: argv + gate (none: no change,<br/>writes: y/N at the first change, asks: y/N before)" --> WRT
     WRT -- "read .wasm, Module::new, instantiate,<br/>call_resumable / resume on OutOfFuel" --> WMI
     WMI -- "imports" --> WASI
     WASI -- "entry, list, open + read_at / write_file_at / set_len,<br/>touch, truncate, mkdir, rm, rename" --> FS
