@@ -62,6 +62,9 @@ flowchart TB
         IDX["memidx.rs: memory index<br/>4096 Q8_0 rows, search = one tp_matmul_q8_0,<br/>score = cos - penalty, BM25 + stopwords, gated RRF fusion,<br/>T72: a date per entry, hub scores from the probe rows,<br/>save / load with a header (/var/lib/ringzero/mem/index.bin, v2)"]
         ENG["engine.rs<br/>FFI, output capture"]
         GPUR["gpu.rs: GPU=1 builds only (T166)<br/>PCI probe of every bus, BAR0 uncached,<br/>rz_gpu.bin: llm.asm GA10x driver + shim (GSP-RM boot),<br/>qwen35_bm.bin at VA 0x400000: SM86 Qwen3.5 engine,<br/>prefill / decode -> logits for llm.rs,<br/>/proc/driver/nvidia, /sys/module/nvidia/parameters/enable"]
+        NET["net.rs, http.rs, tls.rs (E8)<br/>virtio-net + smoltcp: DHCP, DNS, ICMP, TCP,<br/>polled from the token loop (tick, 5 ms),<br/>!ip !ping !host !curl, rustls + webpki-roots"]
+        GS["gs.rs + mouse.rs (T76): GraphicServer, off by default<br/>panels, console tabs, damage redraws,<br/>/dev/gs streams, app tabs, file strip, PS/2 mouse"]
+        EVT["event.rs (T21): kernel events, off by default<br/>disk_usage, timer; allowed tools, gaps,<br/>payload filter, /proc/agentd/events"]
         Q4T["q4test.rs (M7)<br/>boot check: Q4_0 kernel vs Q8_0 kernel<br/>on the unpacked rows, bit-identical"]
     end
 
@@ -84,9 +87,10 @@ flowchart TB
     end
 
     subgraph WS["WASI runtime (Rust, ring 0; M5b)"]
-        WRT["wasm.rs: !wasm / !run, run_wasm tool,<br/>fresh wasmi Engine + Store per run, fuel slices of 10 M,<br/>budget + Ctrl-C + low heap between slices, memory cap (StoreLimits),<br/>stdout/stderr -> console or 6 KiB / 1500-token capture (M8)"]
-        WASI["wasm.rs: WASI preview1 host functions<br/>args, environ, clocks, random (RDRAND), poll_oneoff,<br/>fd_* + path_* over fs.rs, preopen / = fd 3,<br/>'..' above / refused, /var/lib/ringzero EACCES, virtual files EROFS,<br/>T55: /dev devices (Fd::Dev), /sys/power/state, others ENOSYS;<br/>M8: open files keep their fatfs handle,<br/>console tty: fd 0 typed lines, /dev/tty raw, isatty"]
+        WRT["wasm.rs: !wasm / !run, run_wasm tool,<br/>T190: engine per run (pinned .cwasm -> Wasmtime, else wasmi),<br/>fresh wasmi Engine + Store per run, fuel slices of 10 M,<br/>budget + Ctrl-C + low heap between slices, memory cap (StoreLimits),<br/>stdout/stderr -> console or 6 KiB / 1500-token capture (M8)"]
+        WASI["wasi.rs (T190, shared by both engines): WASI preview1 host functions<br/>E8: /dev/tcp, /dev/tls sockets; writes flushed at close / fsync / end of run<br/>args, environ, clocks, random (RDRAND), poll_oneoff,<br/>fd_* + path_* over fs.rs, preopen / = fd 3,<br/>'..' above / refused, /var/lib/ringzero EACCES, virtual files EROFS,<br/>T55: /dev devices (Fd::Dev), /sys/power/state, others ENOSYS;<br/>M8: open files keep their fatfs handle,<br/>console tty: fd 0 typed lines, /dev/tty raw, isatty"]
         WMI["wasmi 2.0.3 (interpreter, no_std + alloc)<br/>validate, lazy translation, register bytecode"]
+        WT["wt.rs (T190): Wasmtime 44 runtime, no compiler<br/>.cwasm from /var/lib/ringzero/cwasm, SHA-256 pinned in the kernel,<br/>W^X code region, memory in the wasm slot,<br/>10 ms epoch tick: budget + Ctrl-C"]
         WEH["wasm_eh.rs (T185): legacy exceptions<br/>(try/catch/throw/rethrow, setjmp from cc)<br/>lowered to plain wasm at load"]
     end
 
@@ -98,6 +102,7 @@ flowchart TB
         VBLK["virtio-blk-pci<br/>build/disk.img (512 MiB FAT32)"]
         RTC["CMOS RTC (0x70/0x71)"]
         ACPI["ICH9 PM (S5), 8042 reset"]
+        VNET["virtio-net-pci (E8)<br/>QEMU user network"]
         NVG["NVIDIA GA10x, VFIO passthrough (GPU=1)<br/>GSP-RM 610.43.02, weights + KV in VRAM"]
     end
 
@@ -222,6 +227,15 @@ flowchart TB
     WEH -- "plain wasm bytes" --> WMI
     WRT -- "read .wasm, Module::new, instantiate,<br/>call_resumable / resume on OutOfFuel" --> WMI
     WMI -- "imports" --> WASI
+    WRT -- "pinned .cwasm (hash match)" --> WT
+    WT -- "imports" --> WASI
+    WASI -- "/dev/tcp, /dev/tls" --> NET
+    NET --> VNET
+    SH -- "!ip !ping !host !curl" --> NET
+    CON -- "gui on: console cells into tabs" --> GS
+    GS --> GOP
+    SH -- "idle prompt: due event -> agent turn" --> EVT
+    EVT -- "event turn (allowed tools only)" --> AG
     WASI -- "entry, list, open + read_at / write_file_at / set_len,<br/>touch, truncate, mkdir, rm, rename" --> FS
     WASI -- "typed input (shell::getb): REPLs, editor" --> SH
     WASI -- "fd_write 1/2" --> WRT

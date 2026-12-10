@@ -101,6 +101,12 @@ make model MODEL=4b QUANT=q4 && make model   # both models (about 14 GB of downl
 make beta                                    # build/beta: both ISOs, disk.img, SHA256SUMS
 ```
 
+A build of `main` after 0.1.3 differs from the 0.1.3 images: it has the client network (add
+`-netdev user,id=n0 -device virtio-net-pci,netdev=n0` to the QEMU line), the GraphicServer desktop (off by default),
+kernel events (off by default) and runs the `/bin` programs on Wasmtime. `make beta` builds the data disk and its
+precompiled `.cwasm` files first, since the kernel pins their hashes; an ISO built before the apps runs every program
+on wasmi. What changed: [CHANGELOG.md](../CHANGELOG.md).
+
 ## Known limits
 
 - QEMU/KVM only. Real hardware is not a beta target; only virtio-blk, the serial port, PS/2 and the framebuffer
