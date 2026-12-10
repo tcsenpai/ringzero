@@ -6,7 +6,7 @@ to it on the same engine for a memory index. The inference engine is the NASM
 assembly from [llm.asm](https://github.com/alesha-pro/llm.asm) by Alexey Fateev (alesha-pro), taken via our fork [tcsenpai/llm.asm](https://github.com/tcsenpai/llm.asm) (branch `qwen35-kernel`, which adds Qwen3.5), linked
 into the kernel as objects.
 
-Status: release 0.1.3 beta (new 2B and 4B systemist agents, prompt-injection guards on writes, the goal judge shipped off), **M4.8 multi-stream decode and document states** (with M4.7 constrained tool calls and hibernation, M5 MicroPython and M5b WASI; edition "ringzero Qwen35@2b-Qwen3@0.6b", tag Think Twice). Boots under BIOS and UEFI, runs the APs in the engine's
+Status: release 0.2.0 beta (the apps release: the shipped programs on Wasmtime, the XCC C compiler, the client network, the GraphicServer desktop and kernel events; the 0.1.3 systemist agents, the goal judge shipped off), **M4.8 multi-stream decode and document states** (with M4.7 constrained tool calls and hibernation, M5 MicroPython and M5b WASI; edition "ringzero Qwen35@2b-Qwen3@0.6b", tag <NAME>). Boots under BIOS and UEFI, runs the APs in the engine's
 worker loop, passes the Qwen3.5-2B golden self-test, then serves a shell on COM1 (and PS/2, layouts
 `it`/`us`). Plain text talks to the system agent: the model calls kernel tools (memory, CPU, cores, log,
 uptime, settings, poweroff/reboot with confirmation) in its native tool format, up to 10 tool rounds per question
@@ -663,7 +663,7 @@ gray, y/N questions and errors bright red; user input and answers keep the defau
 the framebuffer parses SGR itself (0, 1 bold glyphs, 2 dim, 22, 30-37, 39, 90-97, 38;5;N, 38;2;R;G;B; other escapes
 are skipped), so WASI programs' own colors (`!run jq -C . /demo/data.json`) show on VNC too. `!set color off` gives
 plain text (programs' own escapes still pass). The serial test drivers in tools/ strip SGR codes before matching.
-The boot banner (R0 die, name, version 0.1.3 from kernel/Cargo.toml and the channel "beta", release name Think Twice from the edition tag, edition, models, machine) uses the same
+The boot banner (R0 die, name, version 0.2.0 from kernel/Cargo.toml and the channel "beta", release name <NAME> from the edition tag, edition, models, machine) uses the same
 colors.
 
 More:

@@ -9,10 +9,10 @@ The ISO images bundle several works under different licenses.
 | Limine bootloader | BSD-2-Clause | https://github.com/limine-bootloader/limine |
 | MicroPython (built into the kernel) | MIT | https://github.com/micropython/micropython |
 | wasmi (built into the kernel) | MIT OR Apache-2.0 | https://github.com/wasmi-labs/wasmi |
-| Wasmtime runtime (built into the kernel, images after 0.1.3) | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
-| smoltcp network stack (built into the kernel, images after 0.1.3) | 0BSD | https://github.com/smoltcp-rs/smoltcp |
-| rustls, rustls-rustcrypto and the RustCrypto crates (built into the kernel, images after 0.1.3) | Apache-2.0 OR ISC OR MIT, MIT OR Apache-2.0, BSD-3-Clause (curve25519-dalek) | https://github.com/rustls/rustls |
-| webpki-roots, Mozilla's root certificates (built into the kernel, images after 0.1.3) | CDLA-Permissive-2.0 | https://github.com/rustls/webpki-roots |
+| Wasmtime runtime (built into the kernel, since 0.2.0) | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
+| smoltcp network stack (built into the kernel, since 0.2.0) | 0BSD | https://github.com/smoltcp-rs/smoltcp |
+| rustls, rustls-rustcrypto and the RustCrypto crates (built into the kernel, since 0.2.0) | Apache-2.0 OR ISC OR MIT, MIT OR Apache-2.0, BSD-3-Clause (curve25519-dalek) | https://github.com/rustls/rustls |
+| webpki-roots, Mozilla's root certificates (built into the kernel, since 0.2.0) | CDLA-Permissive-2.0 | https://github.com/rustls/webpki-roots |
 | Qwen3.5-4B, Qwen3.5-2B weights (converted) | Apache-2.0 | https://huggingface.co/Qwen |
 | Qwen3-Embedding-0.6B weights (converted) | Apache-2.0 | https://huggingface.co/Qwen/Qwen3-Embedding-0.6B |
 | ringzero systemist fine-tunes of Qwen3.5-4B and Qwen3.5-2B (converted) | Apache-2.0 | https://huggingface.co/Pleistocene |

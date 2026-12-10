@@ -13,7 +13,7 @@ tags:
 
 # ringzero Qwen3.5-4B systemist
 
-The agent model of the 4B edition (the recommended one) of [ringzero](https://github.com/tcsenpai/ringzero) 0.1.3,
+The agent model of the 4B edition (the recommended one) of [ringzero](https://github.com/tcsenpai/ringzero) 0.1.3 and 0.2.0,
 an experimental x86-64 operating system whose language model runs in ring 0. "Systemist" is a LoRA fine-tune of
 [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) on ringzero's own tool calls: reading `/proc` and `/sys`,
 files, settings, memory, programs, power, multi-step edits, and asking the user when a request leaves out the target
