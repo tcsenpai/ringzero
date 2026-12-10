@@ -720,8 +720,9 @@ engine runs the `model.gguf` module. Test builds only: the firmware, NVIDIA's bo
 build-local and never go into a release. Kernel command line (`GPU_CMDLINE=`): `gpu=off`, `gpu=probe`,
 `gpu.poweroff`. Files: `/proc/driver/nvidia/information`, `/proc/driver/nvidia/log` (driver output),
 `/proc/driver/nvidia/decode_stats` (where a GPU decode step's time goes: engine, logits, CPU loop), and
-`/sys/module/nvidia/parameters/enable` (`echo Y > ...` runs single-turn generation, `/gen` and the bench, on the
-GPU; the agent stays on the CPU engine). The boot check compares the two engines (prefill logits cosine, 16 greedy
+`/sys/module/nvidia/parameters/enable` (`echo Y > ...` runs single-turn generation, `/gen` and the bench, and since
+T169 the agent context on the GPU; an engine failure hands the step to the CPU engine and sets the switch back to N,
+docs/research/GPU_A2.md). The boot check compares the two engines (prefill logits cosine, 16 greedy
 tokens on five prompts) and prints the GPU decode speed. Without a card or without the firmware module the kernel
 says why and boots on the CPU engine. Measurements and limits: docs/research/GPU_A1.md.
 
@@ -769,6 +770,11 @@ Versions are 0.1.N (`kernel/Cargo.toml`: the banner, `/proc/version` and `/etc/o
 | `kernel/src/wasm.rs` | WASI runtime (M5b): `!wasm`/`!run`, `run_wasm`, the engine choice per run (T190), wasmi engine per run, fuel slices (budget, Ctrl-C); the wasm memory slot is in `mem.rs` |
 | `kernel/src/wasi.rs` | T190: the WASI preview1 host functions over fs.rs, shared by both engines (registered once by `link_wasi!`); the deferred disk flush of file writes |
 | `kernel/src/wt.rs`, `kernel/src/wt_config.rs` | T190: Wasmtime 44 (runtime only): pinned .cwasm lookup and SHA-256 check, the code region (W^X) and module cache, the linear memory in the wasm slot, the 10 ms epoch tick; the Config both the kernel and `tools/wtc` use |
+| `kernel/src/wasm_eh.rs` | T185: modules with legacy exception instructions (setjmp/longjmp from cc) lowered to plain wasm at load |
+| `kernel/src/net.rs`, `http.rs`, `tls.rs` | E8: virtio-net and smoltcp (DHCP, DNS, ICMP, TCP), `!ip`/`!ping`/`!host`, /proc/net, /sys/class/net/eth0; HTTP/1.1 for `!curl`; TLS (rustls, rustls-rustcrypto, webpki-roots) for `!curl https://` and `/dev/tls` |
+| `kernel/src/gs.rs`, `mouse.rs` | T76: the GraphicServer (panels, console tabs, damage redraws, `/dev/gs`, app tabs, file strip and viewer) and the PS/2 mouse |
+| `kernel/src/event.rs` | T21: kernel events (disk usage, timer): declared events, allowed tools, gaps, payload filter, `/proc/agentd/events` |
+| `kernel/src/gpu.rs`, `gpu/` | T166, T169: GPU=1 builds only: the GA10x driver shim and upstream's Qwen3.5 GPU engine, the boot check, the enable switch, the agent context on the GPU |
 | `tools/wtc/`, `tools/cwasm.sh` | T190: `make cwasm`: the host precompiler (Cranelift, target x86_64-unknown-none) and the manifest of pinned .cwasm files the kernel build embeds |
 | `tools/wasm_apps.sh`, `tools/wasm/rztest/`, `tools/wasm/gspanel/`, `tools/wasm/gsclock/` | `make wasm-apps`: builds rztest (our WASI checks, also `bench`, `loop`, `mem`, `escape`), gspanel (T76b: the GUI's events and files panels through /dev/gs), gsclock (T76c: an app tab through /dev/gs/new), uutils coreutils and ripgrep for wasm32-wasip1, fetches QuickJS-ng's `qjs-wasi.wasm` |
 | `tools/xcc.sh`, `tools/xcc_tests.py` | T184: `make xcc` (XCC at a pinned commit, cc.wasm, headers, libc, license as disk content); XCC's wasm test suite recorded under wasmtime, replayed on ringzero and compared, and the self-host commands |

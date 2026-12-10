@@ -73,11 +73,11 @@ Two Pythons. MicroPython is built in: `!py CODE` runs one line (`!py 17*23`), `!
 
 ## Running WASI programs
 Asked as: how do I run a program, come lancio un programma, eseguire un wasm, run a command, coreutils
-`!run NAME [ARGS] [< FILE]` (the same as `!wasm`) runs a WASI program from the disk: NAME is `/bin/NAME.wasm`, otherwise a coreutils tool (`!run ls -l /`, `!run wc -l < /notes/todo.txt`). `"..."` keeps spaces in an argument, `< FILE` is the input. 60 s budget (`wasm_timeout` in /sys/module/ringzero/parameters), Ctrl-C stops it. The agent has the same programs and budget through its `run_wasm` tool. A program the agent runs asks y/N before it changes files (writes, creates, deletes, renames, makes a folder), once per run: answer n and it changes nothing. Read-only runs (wc, rg, jq, a sqlite3 SELECT) and `!run` from the shell never ask.
+`!run NAME [ARGS] [< FILE]` (the same as `!wasm`) runs a WASI program from the disk: NAME is `/bin/NAME.wasm`, otherwise a coreutils tool (`!run ls -l /`, `!run wc -l < /notes/todo.txt`). `"..."` keeps spaces in an argument, `< FILE` is the input. 60 s budget (`wasm_timeout` in /sys/module/ringzero/parameters), Ctrl-C stops it. The agent has the same programs and budget through its `run_wasm` tool. A program the agent runs asks y/N before it changes files (writes, creates, deletes, renames, makes a folder), once per run: answer n and it changes nothing. Read-only runs (wc, rg, jq, a sqlite3 SELECT) and `!run` from the shell never ask. The programs in /bin run on Wasmtime (precompiled, checked by hash), others on the wasmi interpreter; `/sys/module/ringzero/parameters/wasm_engine` set to `wasmi` runs every program on wasmi.
 
 ## Programs in /bin
 Asked as: how do I list the programs in /bin, quali programmi ci sono, which programs are installed, programmi installati
-`!ls /bin` lists the installed programs. They are WASI programs put there by `make wasm-apps`: coreutils (ls, cat, wc, sort, ...), rg (ripgrep), jq, sqlite3, lua, python3 (CPython 3.15), qjs (QuickJS JavaScript) and kibi (a text editor), plus rztest (runtime checks). Run one with `!run NAME`, for example `!run rg -n latte /notes`.
+`!ls /bin` lists the installed programs. They are WASI programs put there by `make wasm-apps`: coreutils (ls, cat, wc, sort, ...), rg (ripgrep), jq, sqlite3, lua, python3 (CPython 3.15), qjs (QuickJS JavaScript) and kibi (a text editor), plus rztest (runtime checks); `make xcc` adds cc (a C compiler). Run one with `!run NAME`, for example `!run rg -n latte /notes`.
 
 ## SQLite, Lua, JavaScript, jq and the editor
 Asked as: how do I use sqlite, come uso lua, javascript, edit a file, modificare un file, editor
@@ -85,7 +85,19 @@ Asked as: how do I use sqlite, come uso lua, javascript, edit a file, modificare
 
 ## Compiling C
 Asked as: how do I compile C, come compilo un programma in C, compilare un file C, C compiler, gcc, cc, compilatore C, build a C program
-`cc` is a C compiler (XCC, C11) that makes WASI programs: `!run cc -o /tmp/hello.wasm /tmp/hello.c`, then `!run /tmp/hello.wasm ARGS`. Use absolute paths. Headers are in `/usr/include`, the small libc in `/usr/lib` (stdio, stdlib, string, math without -lm; no threads, sockets or signals); `-O2`, `-c`, `-I DIR`, `-D NAME=V` work as in gcc. An error prints `FILE(LINE): message`, the line and a caret, and exits 1: fix that line and compile again. The agent does the same: write_file the .c, run_wasm `cc` with `-o /PATH.wasm /PATH.c`, then run_wasm the .wasm path. Big files are slow on the interpreter: `!write /sys/module/ringzero/parameters/wasm_timeout 600` raises the 60 s budget of shell and agent runs. Lua 5.4 was built this way from /usr/src/lua.
+`cc` is a C compiler (XCC, C11) that makes WASI programs: `!run cc -o /tmp/hello.wasm /tmp/hello.c`, then `!run /tmp/hello.wasm ARGS`. Use absolute paths. Headers are in `/usr/include`, the small libc in `/usr/lib` (stdio, stdlib, string, math without -lm; no threads, sockets or signals); `-O2`, `-c`, `-I DIR`, `-D NAME=V` work as in gcc. An error prints `FILE(LINE): message`, the line and a caret, and exits 1: fix that line and compile again. The agent does the same: write_file the .c, run_wasm `cc` with `-o /PATH.wasm /PATH.c`, then run_wasm the .wasm path. For a long build, `!write /sys/module/ringzero/parameters/wasm_timeout 600` raises the 60 s budget of shell and agent runs. Lua 5.4 was built this way from /usr/src/lua.
+
+## Network
+Asked as: is there internet, c'e la rete, network, rete, ping, download a page, scaricare una pagina, ip address, indirizzo ip
+With a network card (QEMU: `-netdev user,id=n0 -device virtio-net-pci,netdev=n0`) the system gets an address by DHCP at boot. `!ip` shows the address, `!ip route` the gateway and DNS, `!ping HOST` sends 4 pings (`-c N` for N), `!host NAME` looks a name up, `!curl URL` prints a page over HTTP or HTTPS (certificates checked), `!curl -o PATH URL` saves it, `-L` follows redirects, `-I` shows the headers. Programs open `/dev/tcp/HOST/PORT` or `/dev/tls/HOST/PORT` as a socket; a program the agent runs asks y/N first. `/proc/net/dev` and `/sys/class/net/eth0` show the link. The agent has no network tools.
+
+## Graphical desktop
+Asked as: is there a gui, interfaccia grafica, desktop, mouse, panels, pannelli, windows, finestre
+`!write /sys/module/ringzero/parameters/gui Y` turns on the GraphicServer (`N` turns it off; off at boot unless the kernel command line has `gui`). The console moves into a center panel with the tabs agent, shell and log; side panels show the system (clock, CPU load, RAM, tok/s), events, the network and files. Click a tab to show it, F1 to F9 pick a tab, double-click a folder in the file strip to open it or a text file to view it (Ctrl-Q closes the viewer). A program that opens `/dev/gs/new` gets its own tab (`!run gsclock`). `!cat /proc/gs/status` shows its state.
+
+## Kernel events
+Asked as: events, eventi, disk full, disco pieno, timer, promemoria, remind me, the agent started by itself
+`!write /sys/module/ringzero/parameters/events Y` lets the kernel start an agent turn at the prompt by itself: when the disk crosses `event_disk_pct` percent used (default 90; the turn may call ls, cat and rm) or when the timer set with `!write /sys/module/ringzero/parameters/event_timer SECONDS NOTE` expires (uptime, meminfo, cat, read_log). The turn starts with `[kernel event #N ...]`, other tools are refused, changes still ask y/N. `!cat /proc/agentd/events` logs every step. Off by default.
 
 ## Keyboard layout
 Asked as: how do I change the keyboard layout, come cambio layout tastiera, tastiera italiana, US keyboard

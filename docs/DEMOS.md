@@ -1,9 +1,11 @@
 # ringzero demos: common software in /bin
 
-Every program below is a `wasm32-wasip1` build that runs on ringzero's WASI runtime (wasmi in ring 0, see
+Every program below is a `wasm32-wasip1` build that runs on ringzero's WASI runtime in ring 0 (see
 [M5B_WASI_RESULT.md](M5B_WASI_RESULT.md) and [M8_RESULT.md](M8_RESULT.md)). `make wasm-apps` builds or fetches them
 (pinned versions and SHA-256, see the dependency table in INFO.md) and copies them to `/bin` on the data disk,
-with CPython's standard library in `/lib/python3.15` and the demo inputs below in `/demo` (`tools/demo/`).
+with CPython's standard library in `/lib/python3.15` and the demo inputs below in `/demo` (`tools/demo/`). It also
+precompiles each one for Wasmtime (`make cwasm`); an ISO built after that runs them on Wasmtime, every other
+program on the wasmi interpreter ([research/WASM_SPEED.md](research/WASM_SPEED.md)).
 
 How to type them: each block is one or more lines for the ringzero prompt (serial console: `nc HOST 4555`, or the
 QEMU window). `!run NAME ARGS` runs `/bin/NAME.wasm` (a coreutils tool when there is no such file); `"..."` keeps
@@ -139,6 +141,20 @@ not run there (no `csv`, `statistics`), `!py print(sum(x * x for x in range(10))
 
 `!run qjs` alone is its REPL (`.quit` or Ctrl-C leaves it). It has its own line editor, so each typed character
 shows twice (ours and its echo); Ctrl-D does not end it.
+
+## C (XCC, `make xcc`)
+
+`make xcc` adds the compiler `/bin/cc.wasm`, its headers in `/usr/include` and its libc in `/usr/lib`. One file per
+run, absolute paths:
+
+```
+!write /tmp/hello.c #include <stdio.h>\nint main(void) { puts("hello from C"); return 0; }\n
+!run cc -o /tmp/hello.wasm /tmp/hello.c
+!run /tmp/hello.wasm
+```
+
+An error prints `FILE(LINE): message` and exits 1. Programs built this way run on wasmi. More, including Lua built
+on ringzero: [research/XCC.md](research/XCC.md).
 
 ## kibi (0.3.2, a small terminal editor)
 

@@ -123,7 +123,16 @@
       <p>Each tool call shows how sure the model was; unsure ones that write (a file, a folder, a setting, a fact) ask.</p></li>
     <li><h3>Real software</h3>
       <p>python3 (CPython 3.15), sqlite3, jq, Lua, QuickJS, ripgrep, the coreutils and a text editor run from
-        <code>/bin</code> in a WASI sandbox. MicroPython is built in for one-liners (<code>!py 17*23</code>).</p></li>
+        <code>/bin</code> in a WASI sandbox, precompiled on the build machine and run on Wasmtime in the kernel (sqlite3
+        2.6 s -&gt; 0.42 s against the interpreter). <code>make xcc</code> adds a C compiler that runs on ringzero.
+        MicroPython is built in for one-liners (<code>!py 17*23</code>).</p></li>
+    <li><h3>On the network</h3>
+      <p>DHCP, <code>!ping</code>, <code>!host</code> and <code>!curl</code> with HTTPS (certificates checked), and
+        <code>/dev/tcp</code> and <code>/dev/tls</code> sockets for programs. Client only; the agent has no network
+        tools yet.</p></li>
+    <li><h3>A desktop, if you want one</h3>
+      <p>The GraphicServer, off by default: the console in tabs with panels for the system, events, network and
+        files, the mouse, a file viewer and tabs that programs draw in.</p></li>
     <li><h3>A Unix-like file tree</h3>
       <p><code>/proc</code> (cpuinfo, meminfo, uptime, devices), <code>/sys</code> (disk, PCI devices, cores and
         their topology, the engine's thread counts, <code>power/state</code>), <code>/dev</code> (null, zero, urandom), <code>/etc</code> and <code>/tmp</code>
@@ -194,7 +203,7 @@
     <h2>How it is built</h2>
     <p>A small Rust <code>no_std</code> kernel booted by Limine, with the inference engine written in assembly
       (<a href="https://github.com/alesha-pro/llm.asm">llm.asm</a> by alesha-pro, extended for Qwen3.5) linked in as
-      objects. Drivers: virtio-blk, FAT32, serial, PS/2, framebuffer. Serial and framebuffer show the same ANSI
+      objects. Drivers: virtio-blk, FAT32, virtio-net, serial, PS/2 keyboard and mouse, framebuffer. Serial and framebuffer show the same ANSI
       colors (<code>!set color off</code> for plain text).</p>
     <ul class="links">
       <li><a href="https://github.com/tcsenpai/ringzero/blob/main/docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a>: the architecture diagram</li>
@@ -211,9 +220,9 @@
     <a href="https://github.com/tcsenpai/ringzero/blob/main/INFO.md#build-and-run">INFO.md</a>.</p>
   <figure class="term cmds">
 <pre><code>make model MODEL=4b QUANT=q4     <span class="d"># download and convert Qwen3.5-4B + the embedder</span>
-make iso MODEL=4b QUANT=q4       <span class="d"># build the bootable image</span>
 make disk                        <span class="d"># a 512 MiB data disk for your files and memory</span>
 make wasm-apps                   <span class="d"># python3, sqlite3, jq, lua, ... onto the disk</span>
+make iso MODEL=4b QUANT=q4       <span class="d"># build the bootable image, after the apps</span>
 make run-local MODEL=4b QUANT=q4 <span class="d"># boot it in a QEMU window</span></code></pre>
   </figure>
   <p>Then, at the <code>ringzero[main]&gt;</code> prompt:</p>
@@ -285,7 +294,8 @@ create a table in /shop.db with sqlite, add three products with prices, and tell
   <p>Code from other projects: the inference engine, thread-pool dispatch and weight exporter from
     <a href="https://github.com/alesha-pro/llm.asm">llm.asm</a> (MIT),
     <a href="https://github.com/micropython/micropython">MicroPython</a> (MIT),
-    <a href="https://github.com/wasmi-labs/wasmi">wasmi</a> (MIT / Apache-2.0) and the
+    <a href="https://github.com/wasmi-labs/wasmi">wasmi</a> (MIT / Apache-2.0),
+    <a href="https://github.com/bytecodealliance/wasmtime">Wasmtime</a> (Apache-2.0 WITH LLVM-exception) and the
     <a href="https://github.com/limine-bootloader/limine">Limine</a> bootloader (BSD-2-Clause). The programs in
     <code>/bin</code> are fetched or built by <code>make wasm-apps</code>, and the models (Qwen3.5-2B, Qwen3.5-4B and
     Qwen3-Embedding-0.6B by the Qwen team, Apache-2.0) are downloaded by <code>make model</code>; neither is shipped
