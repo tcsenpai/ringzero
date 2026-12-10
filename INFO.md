@@ -85,6 +85,7 @@ FAT entries.
 | `/sys/module/ringzero/parameters/{events,event_disk_pct,event_timer}` | `N` (kernel events off; `Y` on), `90` (disk usage threshold in percent, 1 to 100), `0` (one-shot timer off; `SECONDS [NOTE]` arms it) (T21) | shell `!write` and the agent's write_file; other values `invalid argument` |
 | `/sys/module/ringzero/parameters/gui` | `N` (the default: plain framebuffer console); `Y` turns the GraphicServer desktop on: system, events, network and files panels around the console, whose tabs agent, shell and log follow the work (F1, F2, F3 show one). The kernel command line word `gui` turns it on at boot (T76a). T76c: the PS/2 mouse comes on with it (a cursor; a click on a tab shows it, a click on a file entry selects it, a second click within half a second or Enter opens it: a directory moves the strip, a text file opens in a viewer tab, Up/Down/Space scroll, Ctrl-Q closes); keys go to the focused tab or panel only (the file strip after a click on it: Up/Down/Enter, Esc gives the focus back); app tabs follow the console tabs, F4 to F9 | shell `!write` and the agent's write_file; other values `invalid argument` |
 | `/sys/module/ringzero/parameters/wasm_timeout` | `60`: the time budget of a WASI program run from the shell or by the agent's run_wasm, in seconds (1 to 86400; T185, the agent since T187) | shell `!write` and the agent's write_file; other values `invalid argument` |
+| `/sys/module/ringzero/parameters/wasm_engine` | `wasmtime` (the default): a program with a pinned precompiled `.cwasm` runs on Wasmtime, every other one on wasmi; `wasmi` runs every program on wasmi (T190) | shell `!write` and the agent's write_file; other values `invalid argument` |
 | `/proc/gs/status` | (T76c: `/proc/gs` is a directory) the GraphicServer: on or off, framebuffer, layout, shown tab, frames (full redraws), damaged pixels, last and max frame time, the server's CPU time and share since it went on (T76a); per side panel its owner (kernel or client) and the native update time, the client stream's commands, refused writes and the last refused line, the file strip's directory (T76b); focus, the strip's selection, the mouse (packets, out of sync), the cursor (position, moves drawn, the cost of a move: last and max us), clicks and the last one's target, tab switches and the last one, app tabs open (T76c) | nobody |
 | `/proc/gs/apps` | the app tabs (T76c): ID, KEY (F4 to F9), NAME, SIZE in cells, WHAT (`wasi PROGRAM` or `viewer PATH`) | nobody |
 | `/proc/agentd/events` | the kernel event switch, threshold, timer, declared events with their allowed tools and minimum gap, counts, and the last 64 event, filter, policy and reaction lines (T21) | nobody |
@@ -300,20 +301,29 @@ programs (T54: the 4B tried `import os` for a file question). Included: builtins
 
 WASI (M5b): programs compiled to `wasm32-wasip1` run from the disk on [wasmi](https://github.com/wasmi-labs/wasmi)
 2.0.3, an interpreter linked into the kernel (no_std), with WASI preview1 host functions mapped onto the FAT32
-volume. `!wasm PATH|NAME [ARGS...] [< FILE]` (`!run` is the same command) runs one: a bare NAME is
+volume. T190: the shipped apps (everything `make wasm-apps` and `make xcc` put in `/bin`) run on
+[Wasmtime](https://wasmtime.dev) 44 instead, about 10x faster: the build box precompiles each one to a `.cwasm`
+(`tools/wtc`, `make cwasm`), the disk carries them in `/var/lib/ringzero/cwasm`, and the kernel carries the SHA-256
+of every .cwasm and of the .wasm it came from (no compiler in the kernel). A .cwasm whose hash is not the pinned one
+is refused and the program runs on wasmi, as do programs built on the OS by `cc`. Compiled code runs from a code
+region with read-only executable pages (W^X; the rest of the kernel's data is no-execute). Both engines share one
+WASI layer (`kernel/src/wasi.rs`), the memory cap, the budget and Ctrl-C (Wasmtime: a 10 ms timer tick). Since
+T190 a WASI write to a file no longer flushes the disk's cache: `fd_close`, `fsync` and the end of the run do, so a
+power cut can lose data a program wrote but did not close or sync yet. `!wasm PATH|NAME [ARGS...] [< FILE]` (`!run` is the same command) runs one: a bare NAME is
 `/bin/NAME.wasm`, else the uutils coreutils tool NAME (`!run ls -l /` runs `coreutils.wasm` with argv[0] `ls`);
 `"..."` keeps spaces in an argument, `< FILE` is stdin (without it stdin is at end of file). The program sees `/`
 as its preopened directory (fd 3, cwd `/`; T184: fd 4 is the same directory as `.`, for libcs without a cwd of
 their own): `..` above `/` is refused, `/var/lib/ringzero` (ringzero's data) is
 read-only (EACCES), the virtual /proc, /sys and /etc files EROFS, and /dev holds the devices (file tree above).
 stdout and stderr go to the console; each run is a fresh instance and ends with a status line (exit code, time,
-fuel, memory). The memory cap is 256 MiB per instance (`RINGZERO_WASM_MIB=512 make iso` for another), the time
+fuel on wasmi or `wasmtime`, memory). The memory cap is 256 MiB per instance (`RINGZERO_WASM_MIB=512 make iso` for another), the time
 budget 60 s at the shell and for the agent (`wasm_timeout` in /sys/module/ringzero/parameters; the agent's result names it when a run is stopped), and Ctrl-C stops a program (checked every 10 M fuel, about
 10 ms). WASI calls not implemented (sockets, links) return ENOSYS, logged once per run. A file unlinked while
 open (`tmpfile()`) keeps its data for the open fds and is deleted at the last close or the end of the run. The agent has a
 `run_wasm(path, args)` tool with the captured output (6 KiB cap) and the status line. `make wasm-apps` builds
 or fetches the test programs (rztest, uutils coreutils, ripgrep, QuickJS-ng) and copies them to `/bin` on the
-disk with mtools. Speed: about 10x slower than native on a CPU bench. Results:
+disk with mtools. Speed: wasmi is about 10x slower than native on a CPU bench; Wasmtime runs the shipped apps 7 to 13x
+faster than wasmi (T190, [docs/research/WASM_SPEED.md](docs/research/WASM_SPEED.md)). Results:
 [docs/M5B_WASI_RESULT.md](docs/M5B_WASI_RESULT.md).
 
 Common software (M8): `make wasm-apps` puts the usual tools in `/bin`: uutils coreutils, ripgrep, jq (jaq),
@@ -482,10 +492,11 @@ Quickstart:
 make model               # Qwen/Qwen3.5-2B (~4.5 GB) -> models/qwen35-2b-q8_0-v3.asmbin (2 GB) and
                          # Qwen/Qwen3-Embedding-0.6B (1.2 GB) -> models/qwen3-embed-0.6b-q8_0-v3.asmbin (613 MiB),
                          # each skipped when the .asmbin is there
-make iso                 # kernel + Limine + both models -> build/ringzero.iso
 make disk                # build/disk.img, 512 MiB FAT32 (mkfs.vfat, mtools fallback); never overwrites it
-make wasm-apps           # WASI programs -> build/wasm -> /bin on the disk (guest stopped; keeps every other file)
+make wasm-apps           # WASI programs -> build/wasm -> /bin on the disk (guest stopped; keeps every other file),
+                         # then make cwasm: each one precompiled -> /var/lib/ringzero/cwasm, hashes -> build/cwasm
 make xcc                 # the C compiler (XCC's wcc) -> build/xcc -> /bin/cc.wasm, /usr/include, /usr/lib on the disk
+make iso                 # kernel (pins the .cwasm hashes, so after the apps) + Limine + both models -> build/ringzero.iso
 make lua-src             # Lua 5.4.8 sources patched for wcc -> build/lua -> /usr/src/lua on the disk, build/lua/cmds.txt
 make run-remote          # then: nc HOST 4555 (serial shell, prompt ringzero[main]>), VNC HOST:5901 (password ringzero)
 make run-local           # or: the same VM in a QEMU window on the box's desktop (own disk build/disk-local.img)
@@ -755,7 +766,10 @@ Versions are 0.1.N (`kernel/Cargo.toml`: the banner, `/proc/version` and `/etc/o
 | `kernel/src/gram.rs` | tool-call grammar: byte automaton from the tool schemas, vocab trie, logit mask (M4.7a) |
 | `kernel/src/docstate.rs` | document states: `/read`, the cache in /var/lib/ringzero/cache/docs (keys, load checks, cap, eviction) (M4.8c) |
 | `kernel/src/hib.rs` | hibernation: /hibernate, poweroff hook, resume at boot (image format in snap.rs) (M4.7b) |
-| `kernel/src/wasm.rs` | WASI runtime (M5b): `!wasm`/`!run`, `run_wasm`, wasmi engine per run, fuel slices (budget, Ctrl-C), WASI preview1 host functions over fs.rs; the wasm memory slot is in `mem.rs` |
+| `kernel/src/wasm.rs` | WASI runtime (M5b): `!wasm`/`!run`, `run_wasm`, the engine choice per run (T190), wasmi engine per run, fuel slices (budget, Ctrl-C); the wasm memory slot is in `mem.rs` |
+| `kernel/src/wasi.rs` | T190: the WASI preview1 host functions over fs.rs, shared by both engines (registered once by `link_wasi!`); the deferred disk flush of file writes |
+| `kernel/src/wt.rs`, `kernel/src/wt_config.rs` | T190: Wasmtime 44 (runtime only): pinned .cwasm lookup and SHA-256 check, the code region (W^X) and module cache, the linear memory in the wasm slot, the 10 ms epoch tick; the Config both the kernel and `tools/wtc` use |
+| `tools/wtc/`, `tools/cwasm.sh` | T190: `make cwasm`: the host precompiler (Cranelift, target x86_64-unknown-none) and the manifest of pinned .cwasm files the kernel build embeds |
 | `tools/wasm_apps.sh`, `tools/wasm/rztest/`, `tools/wasm/gspanel/`, `tools/wasm/gsclock/` | `make wasm-apps`: builds rztest (our WASI checks, also `bench`, `loop`, `mem`, `escape`), gspanel (T76b: the GUI's events and files panels through /dev/gs), gsclock (T76c: an app tab through /dev/gs/new), uutils coreutils and ripgrep for wasm32-wasip1, fetches QuickJS-ng's `qjs-wasi.wasm` |
 | `tools/xcc.sh`, `tools/xcc_tests.py` | T184: `make xcc` (XCC at a pinned commit, cc.wasm, headers, libc, license as disk content); XCC's wasm test suite recorded under wasmtime, replayed on ringzero and compared, and the self-host commands |
 | `tools/lua.sh`, `tools/lua/` | T185: `make lua-src` (Lua 5.4.8 and its tests at a pinned sha256, `lua-5.4.8-wcc.patch` for wcc's goto limits and `%a`, `rz/` the libc additions, `check.lua`, `repl.txt`), and the ringzero build commands |
@@ -801,6 +815,13 @@ so GPL-2.0-only Linux driver code stays borrowable.
 | `fatfs` (rafalh/rust-fatfs, git rev 38b3a79, 0.4.0 unreleased) | 0.4.0 | MIT | FAT32 |
 | `wasmi` + `wasmi_core`, `wasmi_ir`, `wasmi_collections` | 2.0.3 | MIT OR Apache-2.0 (used under MIT) | WASI runtime: wasm interpreter (M5b) |
 | transitive (wasmi): `wasmparser` 0.228, `libm` 0.2.16, `spin` 0.9.9 | | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (`wasmparser`), MIT | wasm decoding and validation, float math |
+| `wasmtime` + `wasmtime-environ`, `wasmtime-internal-core`, `wasmtime-internal-unwinder`, `wasmtime-internal-versioned-export-macros`, `pulley-interpreter`, `pulley-macros` (feature `runtime` only, no compiler in the kernel; Cargo feature `wasmtime`, on by default) | 44.0.3 | Apache-2.0 WITH LLVM-exception | WASI runtime for precompiled .cwasm (T190) |
+| transitive (wasmtime): `cranelift-bforest`, `cranelift-bitset`, `cranelift-entity` 0.131.3, `target-lexicon` 0.13.6 | | Apache-2.0 WITH LLVM-exception | data structures shared with the compiler |
+| transitive (wasmtime): `wasmparser` 0.246.2 | | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | |
+| transitive (wasmtime): `anyhow` 1.0.105, `bumpalo` 3.20.4, `cobs` 0.3.0, `gimli` 0.33.0, `hashbrown` 0.16.1 and 0.17.2, `indexmap` 2.14.2, `equivalent` 1.0.3, `libc` 0.2.191, `object` 0.39.1, `postcard` 1.2.0, `serde` / `serde_core` / `serde_derive` 1.0.229, `async-trait` 0.1.92 (proc macro) | | MIT OR Apache-2.0 | |
+| transitive (wasmtime): `memchr` 2.8.4, `foldhash` 0.2.0 | | Unlicense OR MIT, Zlib | |
+| `sha2` (RustCrypto, already in the TLS stack) | 0.10.9 | MIT OR Apache-2.0 | the .cwasm hash check (T190) |
+| Wasmtime with Cranelift (`tools/wtc`, host build tool only) | 44.0.3 | Apache-2.0 WITH LLVM-exception | precompiles the shipped apps to .cwasm (T190) |
 | `smoltcp` | 0.14.0 | 0BSD | TCP/IP stack: DHCP, DNS, ICMP, TCP (E8) |
 | `rustls` + `rustls-webpki` | 0.23.48, 0.102 / 0.103 | Apache-2.0 OR ISC OR MIT | TLS client, certificate checks (E8) |
 | `rustls-rustcrypto` | 0.0.2-alpha | MIT OR Apache-2.0 | pure-Rust crypto provider for rustls (E8) |

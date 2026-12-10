@@ -5,8 +5,10 @@ description: Cross-compile a WASI program (C with wasi-sdk or XCC, Rust with was
 
 # ringzero: build and ship a WASI app
 
-Programs run in ring 0 under wasmi (an interpreter), WASI preview1, from the FAT32 data disk. `!run NAME` finds
-`/bin/NAME.wasm`. Build on the build box, never QEMU on the Mac. Examples: `examples/hello.c`,
+Programs run in ring 0, WASI preview1, from the FAT32 data disk. `!run NAME` finds `/bin/NAME.wasm`. Two engines share
+one WASI layer (`kernel/src/wasi.rs`): Wasmtime runs a program whose precompiled `.cwasm` the kernel pins by SHA-256
+(the shipped apps, about 10x faster), wasmi (an interpreter) runs everything else (programs built on the OS by `cc`,
+anything not pinned) and is the fallback. Build on the build box, never QEMU on the Mac. Examples: `examples/hello.c`,
 `examples/hello-rs/` (next to this file), `tools/wasm/gsclock` (a GUI tab), `tools/wasm_apps.sh` (all shipped apps).
 Below, `E=.agents/skills/ringzero-wasi-app/examples` and every command runs from the repo root.
 
@@ -62,7 +64,8 @@ Use `[profile.release] opt-level = "s"`, `strip = true`. Crates with C parts (mi
 - Read-only: `/var/lib/ringzero` (EACCES), `/proc`, `/sys`, `/etc` virtual files (EROFS; a few `/sys` params are writable). `/tmp` is writable.
 - `/dev/tcp/HOST/PORT`, `/dev/tls/HOST/PORT` are read-write streams. No sockets API, no fork/exec, no threads, no signals, no dlopen: ENOSYS (logged once per run in the kernel log).
 - Shell budget: 60 s, `!write /sys/module/ringzero/parameters/wasm_timeout 600` (1 to 86400). The agent's `run_wasm` has the same budget (since T187), output cut to about 1500 tokens. Ctrl-C stops a run.
-- Memory: 256 MiB linear memory cap, 48 MB max module size. Call depth: 16384 wasm frames.
+- Memory: 256 MiB linear memory cap. wasmi: 48 MB max module size, 16384 wasm frames. Wasmtime: a .cwasm up to the
+  192 MiB code region (RINGZERO_CODE_MIB), 512 KiB of native stack (deeper recursion traps: call stack exhausted).
 - A shell run has a terminal: stdin is typed lines, `/dev/tty` raw keys, isatty() true.
 
 GraphicServer tab (GUI on: kernel command line `gui`, or `!write /sys/module/ringzero/parameters/gui Y`):
@@ -83,8 +86,30 @@ Apps live on the data disk, not in the ISO (the ISO holds only the kernel and th
   `fetch URL SHA`, follow the existing blocks), and `$OUT/licenses/NAME/LICENSE` for third-party code. `make wasm-apps`
   copies `build/wasm/*.wasm` to `/bin` and `build/wasm/licenses/*` to `/usr/share/licenses/`. A separate tree with
   headers or libs (like XCC) gets its own script and make target (`make xcc`).
-- Never commit .wasm files or downloads; commit the source or the build step.
+- Never commit .wasm or .cwasm files or downloads; commit the source or the build step.
 - Docs: a new /bin program is user-visible: follow the `ringzero-surfaces` skill (INFO /bin list, MANUAL, CHANGELOG, specs).
+
+### Ship it on Wasmtime (.cwasm)
+
+A shipped app runs on Wasmtime only when the ISO and the disk agree on it:
+
+1. `make wasm-apps` (or `make xcc`) ends with `make cwasm`: `tools/cwasm.sh` compiles every `build/wasm/*.wasm` and
+   `build/xcc/root/bin/cc.wasm` with `tools/wtc` (Wasmtime 44, Cranelift on the host, target `x86_64-unknown-none`,
+   the settings of `kernel/src/wt_config.rs`) into `build/cwasm/NAME.cwasm`, writes `build/cwasm/manifest.txt`
+   (`NAME WASM_SHA256 CWASM_SHA256`) and copies the .cwasm files to `/var/lib/ringzero/cwasm/` on the disk.
+   A test program outside `build/wasm`: `make cwasm CWASM_EXTRA=build/apps/hello.wasm`, then copy
+   `build/cwasm/hello.cwasm` to `::/var/lib/ringzero/cwasm/` with mtools.
+2. Then `make iso`: the kernel build embeds the manifest (`RINGZERO_CWASM`). An ISO built before the apps pins
+   nothing, and every program runs on wasmi.
+3. At a run the kernel hashes the .wasm, finds its line, reads `/var/lib/ringzero/cwasm/NAME.cwasm` into its code
+   region and checks its SHA-256: a mismatch is refused (`wt: ... is not the pinned ...` in the log) and the program
+   runs on wasmi. `wt: ... loaded for ...` in the log shows the load; the status line ends with `wasmtime` instead
+   of `N M fuel`.
+4. `!write /sys/module/ringzero/parameters/wasm_engine wasmi` runs everything on wasmi (A/B, or a suspected Wasmtime
+   problem); `wasmtime` switches back.
+
+A changed .wasm needs a new .cwasm and a new ISO. `make iso WASMTIME=0` builds a kernel without Wasmtime. Modules
+with legacy exceptions (XCC's setjmp/longjmp) are lowered by `tools/wtc` with the kernel's own pass first.
 
 ## 4. Run and prove
 
@@ -99,5 +124,5 @@ grep -n "SELFTEST\|STATE pos\|\[wasm\]\|hello" ../build/bt/timed.log
 ```
 
 Proof that it ran: the program's output lines, then `[wasm] exit N in ... ms` with the expected exit status (`trap:`
-or `stopped:` is a failure). `build/bt/gs.png` shows the tab. The boot must still print `SELFTEST PASS`; if the
+or `stopped:` is a failure), ending in `wasmtime` for a pinned .cwasm or `N M fuel` on wasmi. `build/bt/gs.png` shows the tab. The boot must still print `SELFTEST PASS`; if the
 kernel changed, the `/prefill 32` line `STATE pos ... fnv ... logits fnv ...` must equal main's on the same model.
