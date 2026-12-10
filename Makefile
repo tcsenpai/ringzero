@@ -21,14 +21,14 @@ MODEL_REPO := Qwen/Qwen3.5-$(shell echo $(MODEL) | tr b B)
 ifeq ($(QUANT),q4)
 MODEL_FILE := models/qwen35-$(MODEL)-q4_0mlp-v4.asmbin
 MODEL_EXPORT := --q4 mlp,mlp_down
-EDITION    := ringzero Qwen35@$(MODEL).q4-Qwen3@0.6b (Think Twice)
+EDITION    := ringzero Qwen35@$(MODEL).q4-Qwen3@0.6b (<NAME>)
 else ifeq ($(QUANT),q4all)
 MODEL_FILE := models/qwen35-$(MODEL)-q4_0-v4.asmbin
 MODEL_EXPORT := --q4 all
-EDITION    := ringzero Qwen35@$(MODEL).q4all-Qwen3@0.6b (Think Twice)
+EDITION    := ringzero Qwen35@$(MODEL).q4all-Qwen3@0.6b (<NAME>)
 else ifeq ($(QUANT),q8)
 MODEL_FILE := models/qwen35-$(MODEL)-q8_0-v3.asmbin
-EDITION    := ringzero Qwen35@$(MODEL)-Qwen3@0.6b (Think Twice)
+EDITION    := ringzero Qwen35@$(MODEL)-Qwen3@0.6b (<NAME>)
 else
 $(error QUANT must be q8, q4 or q4all)
 endif
@@ -236,7 +236,7 @@ lua-src: $(DISK)
 	mcopy -o -s -i $(DISK) $(LUA_DIR)/root/usr/src/lua ::/usr/src/
 
 # T34 beta (docs/BETA.md): both ISOs (4B q4, the recommended edition, and the default 2B q8) and one fresh data disk
-# with the M8 apps and /demo in build/beta, plus SHA256SUMS. SOURCE_DATE_EPOCH (default: the last commit's time)
+# with the M8 apps, /demo and the C compiler (make xcc) in build/beta, plus SHA256SUMS. SOURCE_DATE_EPOCH (default: the last commit's time)
 # fixes every timestamp xorriso (--set_all_file_dates), mkfs.vfat (--invariant: fixed volume id) and mtools write and
 # the ISO's MBR disk id, so a second run on the
 # same tree and inputs gives the same bytes. Needs the models (make model, both editions) and KVM (manual vectors;
@@ -253,6 +253,7 @@ beta:
 	rm -f $(BETA)/disk.img
 	@# T190: the disk first, so the kernels pin the .cwasm files it carries
 	$(MAKE) wasm-apps DISK=$(BETA)/disk.img
+	$(MAKE) xcc DISK=$(BETA)/disk.img
 	$(MAKE) iso MODEL=2b QUANT=q8 MODEL_FILE=$(BETA_2B) ISO=$(BETA)/ringzero-beta-2b-q8.iso
 	$(MAKE) iso MODEL=4b QUANT=q4 MODEL_FILE=$(BETA_4B) ISO=$(BETA)/ringzero-beta-4b-q4.iso
 	cd $(BETA) && sha256sum ringzero-beta-4b-q4.iso ringzero-beta-2b-q8.iso disk.img | tee SHA256SUMS
