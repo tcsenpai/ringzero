@@ -1,0 +1,17 @@
+!run cat /t195/w.txt | tr ' ' '\n' | sort | uniq -c | sort -rn | head -3
+!run grep -c beta /t195/a.txt > /t195/out; cat /t195/out
+!run echo one > /t195/o2; echo two >> /t195/o2; cat /t195/o2
+!run ls /nonexistent 2>&1 | wc -l
+!run ls /nonexistent 2> /t195/err; wc -l < /t195/err
+!run false && echo no || echo yes
+!run cut -d , -f 2 < /t195/c.csv | sort -n | tail -1
+!run sed s/beta/BETA/ /t195/a.txt | grep -n BETA
+!run grep -c zzz /t195/a.txt; echo after
+!run seq 1 100000 | wc -l
+!run echo "a|b;c" | tr '|' '-'
+!run echo hi > /dev/null; echo done
+!run cat /t195/a.txt | grep beta | wc -l > /t195/n; cat /t195/n
+!run ls /t195 | sort
+!run cc -o /t195/h.wasm /t195/h.c && /t195/h.wasm
+!run echo x |
+!run | wc

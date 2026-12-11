@@ -1,0 +1,112 @@
+ringzero[main]> !run cat /t195/w.txt | tr ' ' '\n' | sort | uniq -c | sort -rn | head -3
+      5 apple
+      3 pear
+      2 fig
+
+[wasm] exit 0 in 44 ms (budget 60000 ms), wasmtime, memory 4608 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run grep -c beta /t195/a.txt > /t195/out; cat /t195/out
+
+[wasm] exit 0 in 30 ms (budget 60000 ms), wasmtime, memory 64 KiB (cap 256 MiB), kernel heap peak 0 MiB
+2
+
+[wasm] exit 0 in 14 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run echo one > /t195/o2; echo two >> /t195/o2; cat /t195/o2
+
+[wasm] exit 0 in 10 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+[wasm] exit 0 in 3 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+one
+two
+
+[wasm] exit 0 in 26 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run ls /nonexistent 2>&1 | wc -l
+1
+
+[wasm] exit 0 in 13 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run ls /nonexistent 2> /t195/err; wc -l < /t195/err
+
+[wasm] exit 2 in 8 ms (budget 60000 ms), wasmtime, memory 4608 KiB (cap 256 MiB), kernel heap peak 0 MiB
+1
+
+[wasm] exit 0 in 13 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run false && echo no || echo yes
+
+[wasm] exit 1 in 0 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+yes
+
+[wasm] exit 0 in 13 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run cut -d , -f 2 < /t195/c.csv | sort -n | tail -1
+10
+
+[wasm] exit 0 in 13 ms (budget 60000 ms), wasmtime, memory 4608 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run sed s/beta/BETA/ /t195/a.txt | grep -n BETA
+1:alpha BETA
+3:BETA delta
+
+[wasm] exit 0 in 30 ms (budget 60000 ms), wasmtime, memory 64 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run grep -c zzz /t195/a.txt; echo after
+0
+
+[wasm] exit 1 in 15 ms (budget 60000 ms), wasmtime, memory 64 KiB (cap 256 MiB), kernel heap peak 0 MiB
+after
+
+[wasm] exit 0 in 15 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run seq 1 100000 | wc -l
+100000
+
+[wasm] exit 0 in 15 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 1 MiB
+
+ringzero[main]> !run echo "a|b;c" | tr '|' '-'
+a-b;c
+
+[wasm] exit 0 in 15 ms (budget 60000 ms), wasmtime, memory 4608 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run echo hi > /dev/null; echo done
+
+[wasm] exit 0 in 0 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+done
+
+[wasm] exit 0 in 15 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run cat /t195/a.txt | grep beta | wc -l > /t195/n; cat /t195/n
+
+[wasm] exit 0 in 9 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+2
+
+[wasm] exit 0 in 15 ms (budget 60000 ms), wasmtime, memory 4544 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run ls /t195 | sort
+a.txt
+c.csv
+err
+h.c
+n
+o2
+out
+w.txt
+
+[wasm] exit 0 in 119 ms (budget 60000 ms), wasmtime, memory 4608 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run cc -o /t195/h.wasm /t195/h.c && /t195/h.wasm
+
+[wasm] exit 0 in 61 ms (budget 60000 ms), wasmtime, memory 448 KiB (cap 256 MiB), kernel heap peak 0 MiB
+hello
+
+[wasm] exit 0 in 16 ms (budget 60000 ms), 0 M fuel, memory 64 KiB (cap 256 MiB), kernel heap peak 0 MiB
+
+ringzero[main]> !run echo x |
+[wasm] syntax error at the end: a command is missing
+
+ringzero[main]> !run | wc
+[wasm] syntax error near '|': a command is missing
+
+ringzero[main]> 

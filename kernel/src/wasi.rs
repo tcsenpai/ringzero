@@ -29,6 +29,7 @@ const ISDIR: i32 = 31;
 const NOENT: i32 = 44;
 const NOSPC: i32 = 51;
 const NOSYS: i32 = 52;
+const EPIPE: i32 = 64;
 const NOTDIR: i32 = 54;
 const NOTEMPTY: i32 = 55;
 const ROFS: i32 = 69;
@@ -44,6 +45,10 @@ pub static mut RDRAND: bool = false;
 pub static mut OUT: SBuf<OUT_CAP> = SBuf::new();
 pub static mut CAPTURE: bool = false;
 pub static mut DROPPED: usize = 0;
+/// T195: the stdout of a pipeline stage that is not the last one (Fd::Pipe); the next stage reads it (Fd::Mem).
+pub static mut PIPE: Vec<u8> = Vec::new();
+/// T195: stages run one after another, so a pipe holds a stage's whole output: past this a write fails with EPIPE.
+pub const PIPE_CAP: usize = 16 << 20;
 pub static mut DEADLINE: u64 = 0;
 pub static mut NEXT_POLL: u64 = 0;
 pub static mut WHY: Why = Why::None;
@@ -61,7 +66,7 @@ pub enum Why {
     Mem, // M8: the kernel heap ran low (mem.rs), the run is stopped instead of the kernel
 }
 
-fn out(b: &[u8]) {
+pub fn out(b: &[u8]) {
     unsafe {
         if CAPTURE {
             DROPPED += (*core::ptr::addr_of_mut!(OUT)).push_cut(b);
@@ -132,6 +137,8 @@ pub enum Fd {
     Sock(alloc::boxed::Box<dyn crate::http::Conn>), // E8: /dev/tcp/HOST/PORT, /dev/tls/HOST/PORT (bash's convention)
     Gs(usize, Vec<u8>), // T76b: /dev/gs/<panel> opened for writing: the panel, a command line not ended yet
     App(AppTab, Vec<u8>), // T76c: /dev/gs/new opened read-write: an app tab (closed with the fd), a line not ended yet
+    Pipe,           // T195: stdout (or 2>&1 stderr) of a pipeline stage that is not the last: into PIPE
+    Mem(Vec<u8>, usize), // T195: stdin of a later pipeline stage: the previous stage's output, read position
 }
 
 /// T76c: an app tab of the GraphicServer; dropping the fd (close, renumber, the end of the run) removes the tab.
@@ -201,6 +208,34 @@ impl Host {
             gate: gate_for(capture),
             unlinked: Vec::new(),
         }
+    }
+
+    /// T195: a shell redirect replaces fd 0, 1 or 2 before the run.
+    pub fn set_fd(&mut self, fd: usize, f: Fd) {
+        self.fds[fd] = Some(f);
+    }
+    /// T195: `> FILE` (truncate or create) and `>> FILE` (append, create): the same checks and y/N as a program's own
+    /// open (path_open), asked before the program starts. /dev/null discards.
+    pub fn open_out(&mut self, path: &str, append: bool) -> Result<Fd, String> {
+        let say = |e: i32| format!("{}: {}", path, match e { ACCES => "permission denied", ROFS => "read-only file system (only files on the disk and /dev/null)", ISDIR => "is a directory", _ => "cannot open" });
+        if path.eq_ignore_ascii_case("/dev/null") {
+            return Ok(Fd::Dev(b'n', 0));
+        }
+        data_ro(path).map_err(say)?;
+        match fs::entry(path) {
+            Ok((true, ..)) => return Err(say(ISDIR)),
+            Ok(_) if !append => {
+                self.may_change(|| format!("empty {}", path)).map_err(say)?;
+                fs::truncate(path, 0).map_err(|e| format!("{}: {}", path, e))?;
+            }
+            Ok(_) => {}
+            Err("not found") => {
+                self.may_change(|| format!("create {}", path)).map_err(say)?;
+                fs::touch(path, false).map_err(|e| format!("{}: {}", path, e))?;
+            }
+            Err(e) => return Err(format!("{}: {}", path, e)),
+        }
+        Ok(OpenFile::new(String::from(path), append, true))
     }
 
     /// The end of a run: every fd closes (T184: the files it unlinked while open go now).
@@ -567,6 +602,15 @@ fn fd_write(c: &mut impl Cx, fd: i32, iov: u32, n: u32, nw: u32, off: Option<u64
             out(&data);
             None
         }
+        Fd::Pipe => {
+            let p = unsafe { &mut *core::ptr::addr_of_mut!(PIPE) };
+            let k = data.len().min(PIPE_CAP - p.len());
+            if k == 0 && !data.is_empty() {
+                return Err(EPIPE);
+            }
+            p.extend_from_slice(&data[..k]);
+            return w32(m, nw, k as u32);
+        }
         Fd::File(f) if f.write => {
             let (append, pos) = (f.append, f.pos);
             let fh = f.handle()?;
@@ -631,6 +675,12 @@ fn fd_read(c: &mut impl Cx, fd: i32, iov: u32, n: u32, nr: u32, off: Option<u64>
     let r: R<usize> = match h.fd(fd) {
         Err(e) => Err(e),
         Ok(Fd::Null) => Ok(0),
+        Ok(Fd::Mem(v, pos)) => {
+            let k = want.min(v.len() - *pos);
+            let r = scatter(m, iov, n, &v[*pos..*pos + k]);
+            *pos += k;
+            r.map(|_| k)
+        }
         Ok(Fd::Tty(raw)) => {
             let raw = *raw;
             let data = tty_read(h, raw, want)?; // Ctrl-C: a trap that ends the run
@@ -682,7 +732,7 @@ fn fd_read(c: &mut impl Cx, fd: i32, iov: u32, n: u32, nr: u32, off: Option<u64>
             })
         }
         Ok(Fd::Dir(..)) => Err(ISDIR),
-        Ok(Fd::Con | Fd::Power | Fd::Gs(..)) => Err(BADF),
+        Ok(Fd::Con | Fd::Power | Fd::Gs(..) | Fd::Pipe) => Err(BADF),
         Ok(Fd::Sock(c)) => {
             let mut buf = vec![0u8; want.min(64 << 10)];
             match c.read(&mut buf) {
@@ -750,7 +800,7 @@ fn fd_fdstat_get(c: &mut impl Cx, fd: i32, p: u32) -> R {
     let (ft, fl, rights) = match h.fd(fd)? {
         // character device; wasi-libc's isatty() is "no seek/tell right": a terminal only for shell runs
         Fd::Null | Fd::Con | Fd::Tty(_) if tty => (2u8, 0u8, RIGHTS & !(SEEK | TELL)),
-        Fd::Null | Fd::Con | Fd::Tty(_) => (2, 0, RIGHTS),
+        Fd::Null | Fd::Con | Fd::Tty(_) | Fd::Pipe | Fd::Mem(..) => (2, 0, RIGHTS), // T195: a pipe is not a terminal
         Fd::Dir(..) => (3, 0, RIGHTS),
         Fd::File(f) => (4, f.append as u8, RIGHTS),
         Fd::Dev(k, _) => (if *k == b'v' { 1 } else { 2 }, 0, RIGHTS),
@@ -769,7 +819,7 @@ fn fd_fdstat_get(c: &mut impl Cx, fd: i32, p: u32) -> R {
 fn fd_filestat_get(c: &mut impl Cx, fd: i32, p: u32) -> R {
     let (m, h) = c.mh()?;
     match h.fd(fd)? {
-        Fd::Null | Fd::Con | Fd::Tty(_) => filestat(m, p, 2, 0, 0),
+        Fd::Null | Fd::Con | Fd::Tty(_) | Fd::Pipe | Fd::Mem(..) => filestat(m, p, 2, 0, 0),
         Fd::Dev(k, _) => filestat(m, p, if *k == b'v' { 1 } else { 2 }, if *k == b'v' { crate::blk::size().unwrap_or(0) } else { 0 }, 0),
         Fd::Power => filestat(m, p, 4, 5, 0),
         Fd::Gs(..) | Fd::App(..) => filestat(m, p, 2, 0, 0),
