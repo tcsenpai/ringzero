@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ringzero 0.2.0: a toolbox in ring 0</title>
+<meta name="description" content="ringzero 0.2.0, the Toolbox Release: the preinstalled programs run precompiled on Wasmtime (Python start 2.1 s to 0.10 s), a C compiler is on the data disk (hello.c in 54 ms), and the system gets a client network, a desktop and kernel events.">
+<meta name="theme-color" content="#050505">
+<link rel="icon" href="../img/favicon.ico" sizes="any">
+<link rel="icon" href="../img/favicon-64.png" type="image/png">
+<link rel="stylesheet" href="../style.css">
+<link rel="canonical" href="https://tcsenpai.github.io/ringzero-site/blog/0.2.0.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="ringzero">
+<meta property="og:title" content="ringzero 0.2.0: a toolbox in ring 0">
+<meta property="og:description" content="ringzero 0.2.0, the Toolbox Release: the preinstalled programs run precompiled on Wasmtime (Python start 2.1 s to 0.10 s), a C compiler is on the data disk (hello.c in 54 ms), and the system gets a client network, a desktop and kernel events.">
+<meta property="og:image" content="https://tcsenpai.github.io/ringzero-site/img/blog-0.2.0.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="ringzero 0.2.0: a toolbox in ring 0">
+<meta name="twitter:description" content="ringzero 0.2.0, the Toolbox Release: the preinstalled programs run precompiled on Wasmtime (Python start 2.1 s to 0.10 s), a C compiler is on the data disk (hello.c in 54 ms), and the system gets a client network, a desktop and kernel events.">
+<meta name="twitter:image" content="https://tcsenpai.github.io/ringzero-site/img/blog-0.2.0.jpg">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <nav class="wrap nav" aria-label="Main">
+    <a class="brand" href="../"><img src="../img/logo-256.png" alt="" width="28" height="28"> ringzero</a>
+    <ul>
+      <li><a href="../#features">Features</a></li>
+      <li><a href="../#try">Try it</a></li>
+      <li><a href="../#editions">Editions</a></li>
+      <li><a href="./" aria-current="false">Blog</a></li>
+      <li><a href="https://github.com/tcsenpai/ringzero">GitHub</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main id="main">
+
+<article class="wrap post">
+  <p class="meta"><a href="./">Blog</a> / 11 December 2026</p>
+  <h1>ringzero 0.2.0: a toolbox in ring 0</h1>
+
+  <p>ringzero 0.2.0, the Toolbox Release, is about programs. The preinstalled programs are now compiled ahead of
+    time and run on Wasmtime in the kernel: Python starts in <strong>0.10 s</strong> instead of 2.1 s, and jq reads a
+    446 KB file in <strong>68 ms</strong> instead of 987 ms. A C compiler is on the data disk and builds hello.c in
+    <strong>54 ms</strong>. On a host with AVX-512 VNNI the engine reads the prompt about twice as fast (2B: 223 to
+    470 tokens/s).</p>
+  <p>The system also gets a client network, a graphical desktop and kernel events that can start an agent turn by
+    themselves. The desktop and the events are off by default. The models are the 0.1.3 ones.</p>
+  <p class="cta"><a href="https://huggingface.co/Pleistocene/ringzero">Download the ISO</a> ·
+    <a href="https://github.com/tcsenpai/ringzero/releases/tag/v0.2.0">Release notes and data disk</a> ·
+    <a href="https://github.com/tcsenpai/ringzero/blob/main/docs/BETA.md">How to run it</a></p>
+
+  <h2>Precompiled apps on Wasmtime</h2>
+  <p>The programs on the data disk (python3, sqlite3, jq, lua, qjs, rg, the coreutils, sbase's tools, the kibi
+    editor, cc and the GUI demos) are compiled ahead of time on the build machine and run on Wasmtime 44 in ring 0.
+    The kernel carries the SHA-256 of every <code>.cwasm</code> file and refuses any other. A program without a
+    matching file, such as anything you build with <code>cc</code>, runs on the wasmi interpreter as before.</p>
+  <p>Same boot, wasmi against Wasmtime:</p>
+  <div class="table">
+    <table>
+      <thead><tr><th scope="col">Run</th><th scope="col" class="n">wasmi</th><th scope="col" class="n">Wasmtime</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Run">Lua, fib.lua</td><td data-label="wasmi" class="n">3.5 s</td><td data-label="Wasmtime" class="n"><strong>0.20 s</strong></td></tr>
+        <tr><td data-label="Run">jq on a 446 KB file</td><td data-label="wasmi" class="n">987 ms</td><td data-label="Wasmtime" class="n"><strong>68 ms</strong></td></tr>
+        <tr><td data-label="Run">sqlite3 script</td><td data-label="wasmi" class="n">2.6 s</td><td data-label="Wasmtime" class="n"><strong>0.42 s</strong></td></tr>
+        <tr><td data-label="Run">Lua's lvm.c compiled by cc</td><td data-label="wasmi" class="n">1.18 s</td><td data-label="Wasmtime" class="n"><strong>0.17 s</strong></td></tr>
+        <tr><td data-label="Run">Python start</td><td data-label="wasmi" class="n">2.1 s</td><td data-label="Wasmtime" class="n"><strong>0.10 s</strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Ctrl-C and the time budget (<code>wasm_timeout</code>) work on both engines, and
+    <code>/sys/module/ringzero/parameters/wasm_engine</code> switches between them. Compiled code lives in a separate
+    write-xor-execute region, and kernel data is mapped no-execute. File writes by programs now reach the disk at
+    close or fsync instead of at every write: 5,000 small writes went from 18.9 s to 1.6 s. The price is that a power
+    cut can lose data a program has not closed or synced yet (<code>!poweroff</code> is safe). XCC's test suite
+    passes 202 of 203 and Lua's 24 of 28 test files, the same as on wasmi.</p>
+
+  <h2>A C compiler on the disk</h2>
+  <p><code>/bin/cc</code> is XCC's C11 compiler built for WASI, with its headers in <code>/usr/include</code> and its
+    libc in <code>/usr/lib</code>. From the shell:</p>
+  <figure class="term">
+<pre><code>!write /tmp/hello.c #include &lt;stdio.h&gt;\nint main(void) { puts("hello from C"); return 0; }\n
+!run cc -o /tmp/hello.wasm /tmp/hello.c
+!run /tmp/hello.wasm</code></pre>
+  </figure>
+  <p>On the release build that compile takes 54 ms. Most of the speed came from the libc, not the compiler: a
+    size-class malloc and 4 KiB stream buffers took hello.c from 604 to 54 ms, and a compile of Lua's lvm.c from
+    40 to 88 s down to 1.2 s, on wasmi. cc builds itself on ringzero, byte-identical to the host build, and Lua 5.4
+    builds on ringzero from <code>make lua-src</code>. Programs that use setjmp/longjmp run: their legacy exception
+    instructions are lowered to plain wasm at load.</p>
+  <p>The agent knows cc exists (the manual has a "Compiling C" section), and its program budget now follows
+    <code>wasm_timeout</code>, 60 s by default instead of 10 s. The models were not trained for it, though: on the 12
+    C tasks added to TASKBENCH the 2B systemist completes 2 (the base 2B 0). For C, <code>!run cc</code> from the
+    shell is the reliable way. The prompt change behind this was checked on the 2B systemist: TASKBENCH 51 to 55 of
+    87 tasks, no category down by more than one item.</p>
+
+  <h2>sbase tools</h2>
+  <p>Next to the uutils coreutils, the disk now carries suckless sbase's grep, sed, find, ed, tar and more, so the
+    usual pipelines work from the shell and for the agent:</p>
+  <figure class="term">
+<pre><code>!run grep -n import /demo/stats.py
+!run sed -n 1,5p /demo/stats.py</code></pre>
+  </figure>
+
+  <h2>A desktop, if you want one</h2>
+  <p><code>!write /sys/module/ringzero/parameters/gui Y</code>, or <code>gui</code> on the kernel command line, turns
+    on the GraphicServer. The console moves into a center panel with agent, shell and log tabs. Side panels show the
+    system (clock, CPU load, RAM, decode speed), events, the network and the files the shell or the agent last worked
+    in. The PS/2 mouse selects tabs and opens files and folders, and a program that opens <code>/dev/gs/new</code>
+    gets its own tab (<code>!run gsclock</code>). Off by default; when off, nothing changes.</p>
+  <figure>
+    <img src="../img/desktop-0.2.0.png" alt="The ringzero 0.2.0 desktop with the shell tab, the system, events, network and files panels" width="1280" height="800" loading="lazy">
+    <figcaption>The shell tab running <code>sed</code> from sbase; the network panel shows the DHCP lease.</figcaption>
+  </figure>
+  <figure>
+    <img src="../img/app-tab-0.2.0.png" alt="gsclock running in its own app tab next to the agent, shell and log tabs" width="1280" height="800" loading="lazy">
+    <figcaption><code>!run gsclock</code>: a WASI program drawing in its own tab through <code>/dev/gs/new</code>.</figcaption>
+  </figure>
+
+  <h2>Network</h2>
+  <p>With a virtio-net card (QEMU: <code>-netdev user,id=n0 -device virtio-net-pci,netdev=n0</code>) the system takes
+    an address by DHCP at boot. <code>!ip</code>, <code>!ping</code>, <code>!host</code> and <code>!curl</code> work
+    from the shell, <code>!curl</code> with HTTPS and certificates checked against Mozilla's roots.
+    <code>/proc/net</code> and <code>/sys/class/net/eth0</code> show the link, and programs open
+    <code>/dev/tcp/HOST/PORT</code> and <code>/dev/tls/HOST/PORT</code>; a program the agent runs asks y/N before it
+    opens one. It is a client only, and the agent has no network tools. Without a network card nothing changes.</p>
+  <figure class="term">
+<pre><code>!host example.com
+!curl https://example.com</code></pre>
+  </figure>
+
+  <h2>Kernel events</h2>
+  <p><code>!write /sys/module/ringzero/parameters/events Y</code> lets the kernel start an agent turn by itself, when
+    the disk crosses <code>event_disk_pct</code> percent used (default 90) or when a timer set in
+    <code>event_timer</code> expires. Each event has its own allowed tools and a minimum gap, the payload is filtered
+    against injected instructions, changes still ask y/N, and <code>/proc/agentd/events</code> logs every step. Off by
+    default.</p>
+
+  <h2>Engine speed</h2>
+  <p>From upstream llm.asm: a dynamic-chunk thread pool, exact block sums and an AVX-512 VNNI batched prefill. On a
+    12-vCPU AVX-512 VNNI host, TASKBENCH unchanged within its confidence interval:</p>
+  <div class="table">
+    <table>
+      <thead><tr><th scope="col">Measure</th><th scope="col" class="n">Before</th><th scope="col" class="n">After</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Measure">Prefill, 2B</td><td data-label="Before" class="n">223 tok/s</td><td data-label="After" class="n"><strong>470 tok/s</strong></td></tr>
+        <tr><td data-label="Measure">Prefill, 4B</td><td data-label="Before" class="n">86 tok/s</td><td data-label="After" class="n"><strong>176 tok/s</strong></td></tr>
+        <tr><td data-label="Measure">Decode, 2B</td><td data-label="Before" class="n">33.2 tok/s</td><td data-label="After" class="n"><strong>37.6 tok/s</strong></td></tr>
+        <tr><td data-label="Measure">Decode, 4B</td><td data-label="Before" class="n">19.3 tok/s</td><td data-label="After" class="n"><strong>21.7 tok/s</strong></td></tr>
+        <tr><td data-label="Measure">Query embedding</td><td data-label="Before" class="n">196 ms</td><td data-label="After" class="n"><strong>34 ms</strong></td></tr>
+        <tr><td data-label="Measure"><code>/search</code> over 435 entries</td><td data-label="Before" class="n">936 us</td><td data-label="After" class="n"><strong>210 us</strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul class="plain">
+    <li>The embedder now uses the batched prefill, bit for bit the same; a boot check falls back to one token per pass
+      on any difference. Memory search runs on every core, with the same hits.</li>
+    <li>Prefill and decode have their own thread counts in <code>/sys/module/ringzero/parameters/prefill_threads</code>
+      and <code>decode_threads</code>. Under a hypervisor decode uses 3/4 of the CPUs by default: with 8 vCPUs, decode
+      +3.0% (2B) and +4.7% (4B) when the host has spare cores. The state hashes are the same for every count.</li>
+    <li>The CPU topology is in <code>/sys/devices/system/cpu/cpuN/topology/</code> and <code>/proc/cpuinfo</code>.</li>
+  </ul>
+
+  <h2>Experimental GPU</h2>
+  <p>The source tree has a build option, <code>make iso GPU=1</code>, that adds upstream llm.asm's NVIDIA Ampere
+    (GA10x) driver and Qwen3.5 GPU engine to the kernel. It is for test builds only: the release images do not
+    include it, and a default build compiles none of it. On an RTX 3080 Laptop GPU in a QEMU guest, the base 2B
+    decodes at 175 tok/s, against 14 tok/s on the CPU engine in the same guest. The two engines do not run the same
+    weights (GGUF on the GPU, <code>.asmbin</code> on the CPU). Details: <a href="https://github.com/tcsenpai/ringzero/blob/main/docs/research/GPU_A1.md">docs/research/GPU_A1.md</a>.</p>
+
+  <h2>Upgrading from 0.1.3</h2>
+  <p>Boot the 0.2.0 ISO on your 0.1.3 disk. Facts, episodes, the journal, the memory index and the
+    <code>!set</code> values are kept. The boot prompt changed, so the boot cache is rebuilt once and a hibernated
+    0.1.3 session is not resumed. The old disk has no C compiler and no <code>.cwasm</code> files, so its programs
+    run on wasmi. To get them, copy <code>/bin</code>, <code>/usr</code> and <code>/var/lib/ringzero/cwasm</code> from
+    the 0.2.0 disk with mtools while no guest is running, or start from the new 2 GiB disk. A 512 MiB 0.1.3 disk has
+    224 MiB free after that copy: enough for the 2B, but the 4B needs room for its boot cache and hibernation image,
+    so use the new disk for the 4B.</p>
+
+  <h2>Known limits</h2>
+  <ul class="plain">
+    <li>The agent is weak at C: 2 of 12 C tasks on the 2B. Use <code>!run cc</code> from the shell.</li>
+    <li>Programs built by <code>cc</code> run on wasmi, slower than the preinstalled ones.</li>
+    <li>The 4B in 8 GB gets an 899 MiB snapshot pool instead of 1024 MiB (the Wasmtime code region takes 192 MiB):
+      about 16 undo points.</li>
+    <li>The network is a client only and the agent cannot use it. Only QEMU user networking was tested.</li>
+    <li>QEMU/KVM only, no real hardware yet. The model limits of 0.1.3 apply unchanged.</li>
+  </ul>
+
+  <h2>What is next</h2>
+  <p>The models were not trained for the new tools. The README counts the 2 of 12 C tasks as "before a fine-tune
+    for it", the agent has no network tools yet (agent network tools and the training records for them are an open
+    item in the <a href="https://github.com/tcsenpai/ringzero/blob/main/docs/ROADMAP.md">roadmap</a>), and real
+    hardware is on the roadmap too.</p>
+
+  <h2>Download</h2>
+  <p>The ISOs are on <a href="https://huggingface.co/Pleistocene/ringzero">Hugging Face</a>:
+    <code>ringzero-0.2.0-4b-q4.iso</code> (recommended, 8 GB guest) and <code>ringzero-0.2.0-2b-q8.iso</code> (6 GB
+    guest). The data disk <code>ringzero-0.2.0-disk.img.xz</code> (124 MB) and <code>SHA256SUMS</code> are on the
+    <a href="https://github.com/tcsenpai/ringzero/releases/tag/v0.2.0">GitHub release</a>. Verify, unpack and boot
+    with the network:</p>
+  <figure class="term cmds">
+<pre><code>sha256sum -c SHA256SUMS --ignore-missing
+xz -d ringzero-0.2.0-disk.img.xz &amp;&amp; cp ringzero-0.2.0-disk.img my-disk.img
+qemu-system-x86_64 -enable-kvm -cpu host -M q35 -m 8G -smp 8 \
+  -cdrom ringzero-0.2.0-4b-q4.iso -boot d -no-reboot -display none -serial mon:stdio \
+  -drive file=my-disk.img,if=none,id=disk0,format=raw -device virtio-blk-pci,drive=disk0 \
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0</code></pre>
+  </figure>
+  <p>For the 2B use <code>ringzero-0.2.0-2b-q8.iso</code> and <code>-m 6G</code>. Everything above, with its method,
+    is in the <a href="https://github.com/tcsenpai/ringzero/releases/tag/v0.2.0">release notes</a>,
+    <a href="https://github.com/tcsenpai/ringzero/blob/main/docs/BETA.md">docs/BETA.md</a> and the repository's
+    <code>docs/research</code>. The engine is <a href="https://github.com/alesha-pro/llm.asm">llm.asm</a> by
+    alesha-pro and the C compiler is <a href="https://github.com/tyfkda/xcc">XCC</a> by tyfkda.</p>
+</article>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p><img src="../img/logo-256.png" alt="" width="24" height="24"> ringzero is on
+      <a href="https://github.com/tcsenpai/ringzero">GitHub</a>.</p>
+  </div>
+</footer>
+</body>
+</html>

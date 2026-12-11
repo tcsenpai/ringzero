@@ -1,6 +1,6 @@
 # Roadmap
 
-Generated from the mycelium plan (`myc list --all`), 2026-12-10.
+Generated from the mycelium plan (`myc list --all`), 2026-12-11.
 
 ```text
 
@@ -78,6 +78,10 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-10.
 │                   └── ✓ 🟢 M5b WASI runtime [E1]
 │                       └── ✓ 🟢 M8 Demo apps on ringzero (Python + WASM) [E1]
 │                           └── T34: Beta release gate (circular)
+✓ 🟠 Shell pipes and redirects between wasm programs [E1]
+│   └── ✓ 🟠 0.2.0 pre-release fixes: F35 F40 F41 [E1]
+│       └── ○ 🟢 XCC block after sbase: F46 F48 F49 F50 F34 [E1]
+✓ 🟠 sbase built with XCC as /bin tools [E1]
 ✓ 🟠 XCC 1: host spike, cc.wasm built and compiling hello.c under wasmtime [E1]
 │   └── ✓ 🟠 XCC 2: cc.wasm on ringzero, WASI gaps closed, XCC wasm tests pass on the OS [E1]
 │       ├── ✓ 🟠 XCC 3: Lua as the first real app, built on ringzero with cc.wasm [E1]
@@ -122,6 +126,9 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-10.
 │   │   └── ✓ 🟠 Embedder in kernel: Qwen3-Embedding-0.6B next to Qwen3.5-2B [E1]
 │   │       └── T12: M4.5 agentd: deterministic context and memory subsystem (circular)
 │   └── ✓ 🟢 Rename aios to ringzero [E1]
+✓ 🟢 Boot TSC calibration: check against upstream llm.asm PR #208 [E1]
+│   └── T197: 0.2.0 pre-release fixes: F35 F40 F41 (circular)
+✓ 🟢 Measure the shipped 4B on the TASKBENCH C tasks [E1]
 ✓ 🟢 Study: faster WASI apps (wasmtime no_std AOT vs native ELF ring 3 vs in-kernel JIT) [E1]
 ✓ 🟢 Skill: cross-compile and ship a prebuilt WASI app for ringzero [E1]
 ✓ 🟢 End-of-turn outcome metric for EVAL v2 (score the turn, not only the first call), then judge on/off by outcome [E1]
@@ -223,11 +230,12 @@ Generated from the mycelium plan (`myc list --all`), 2026-12-10.
 │   └── ✓ 🟠 GPU A1: port nvidia_ga10x into ringzero, full forward on GPU for the 2B [E12]
 │       └── ○ 🟢 GPU B: RTX 4060 (Ada) from upstream PR #122, fixed for AD107 [E12]
 │           └── ✓ 🟠 GPU release variants: GPU per target gen and/or autodetect, NoGPU with CPU autodetect or CPU-type flag [E12] [blocked by T167]
+○ 🟢 Evaluate upstream #141 sm86 prefill for the GPU port [E12]
 ✓ 🟠 MT1: core partition with per-phase policy (prefill vs decode thread count, parked rest) [E13]
 │   └── ✓ 🟠 MT2: generic job kind on the worker pool (fn pointer over a range) [E13]
 ✓ 🟢 embedder batched prefill [E13]
 ✓ 🟢 MT3 assessment: CPU work during GPU decode (background stream, net, embedder on APs) [E13]
 ✓ 🟢 MT5: core topology (CPUID 0x1F/0xB, x2APIC ids, SMT siblings, P/E cores) for job placement [E13]
 
-ℹ️ 192 task(s) shown
+ℹ️ 199 task(s) shown
 ```
