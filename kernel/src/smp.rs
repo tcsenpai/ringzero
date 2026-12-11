@@ -71,15 +71,20 @@ fn pit_wait_ticks(ticks: u16) {
     }
 }
 
-/// TSC rate from a 20 ms PIT window (CPUID gives no TSC rate on this host).
-pub fn calibrate_tsc() -> u64 {
+/// TSC rate as the median of three 20 ms PIT windows (CPUID gives no TSC rate on this host); one window
+/// stretched by an SMI or a VM exit no longer skews every timeout (as upstream llm.asm PR #208).
+/// Returns (median, min, max) so the boot log shows the spread.
+pub fn calibrate_tsc() -> (u64, u64, u64) {
     pit_wait_ticks(1193); // warm-up, 1 ms
-    let t0 = rdtsc();
-    pit_wait_ticks(23864); // 20.0003 ms
-    let dt = rdtsc() - t0;
-    let hz = (dt as u128 * 1_193_182 / 23864) as u64;
-    TSC_HZ.store(hz, Relaxed);
-    hz
+    let mut hz = [0u64; 3];
+    for h in hz.iter_mut() {
+        let t0 = rdtsc();
+        pit_wait_ticks(23864); // 20.0003 ms
+        *h = ((rdtsc() - t0) as u128 * 1_193_182 / 23864) as u64;
+    }
+    hz.sort_unstable();
+    TSC_HZ.store(hz[1], Relaxed);
+    (hz[1], hz[0], hz[2])
 }
 
 pub fn us_to_tsc(us: u64) -> u64 {
