@@ -36,6 +36,19 @@ ringzero[main]> count the lines of /demo/stats.py with wc
 [exit 0]
 ```
 
+## New in 0.2.0
+
+The "Toolbox" release, about programs ([release notes](release/NOTES.md), [GitHub release](https://github.com/tcsenpai/ringzero/releases/tag/v0.2.0)):
+
+- **Precompiled apps on Wasmtime.** python3, sqlite3, jq, Lua, QuickJS, ripgrep and the rest are compiled ahead of time and run on Wasmtime in the kernel: Python start 2.1 s -> 0.10 s, jq on a 446 KB file 987 ms -> 68 ms.
+- **A C compiler on the data disk.** `cc` (XCC, C11) is in the release disk, no `make xcc` needed: `!run cc -o /tmp/hello.wasm /tmp/hello.c` takes 54 ms.
+- **suckless sbase tools.** grep, sed, find, ed, tar and more, next to the coreutils.
+- **A graphical desktop.** The GraphicServer: tabs for agent, shell and log, side panels, mouse, and tabs that programs draw in. Off by default: `!write /sys/module/ringzero/parameters/gui Y`.
+- **Client network.** DHCP, `!ping`, `!host`, `!curl` with HTTPS, and `/dev/tcp` and `/dev/tls` for programs. Needs a virtio-net card; the agent has no network tools.
+- **Kernel events.** With `events` set to Y, a disk over 90% full or a timer starts an agent turn by itself, with its own allowed tools and the usual y/N.
+- **Faster engine.** Prefill 2B 223 -> 470 tok/s and 4B 86 -> 176 on an AVX-512 VNNI host; a query embedding 196 -> 34 ms.
+- **Experimental GPU engine.** An NVIDIA Ampere (GA10x) driver and Qwen3.5 engine, only in `GPU=1` test builds, not in the release images. On an RTX 3080 Laptop GPU the base 2B decodes at 175 tok/s against 14 tok/s on the CPU engine in the same guest.
+
 ## What it does
 
 - **Talk to the machine.** Plain text goes to the system agent, which calls typed kernel tools: files,
@@ -61,11 +74,11 @@ ringzero[main]> count the lines of /demo/stats.py with wc
 - **Tool calls that cannot break.** While the model writes a tool call, the kernel only lets through tokens
   that keep it valid against the tool's schema. In the tests: zero malformed calls.
 - **Unsure calls ask first.** Each tool call shows how sure the model was; unsure ones that write (a file, a folder, a setting, a fact) ask.
-- **Real software.** python3 (CPython 3.15), sqlite3, jq, Lua, QuickJS, ripgrep, the coreutils and a text
+- **Real software.** python3 (CPython 3.15), sqlite3, jq, Lua, QuickJS, ripgrep, the coreutils and sbase's grep, sed, find, ed and tar, a text
   editor run from `/bin` in a WASI sandbox, from the shell and for the agent. They are precompiled on the build
   machine and run on Wasmtime in the kernel, which checks each one against a hash built into the kernel (sqlite3
   2.6 s -> 0.42 s, Python start 2.1 s -> 0.10 s against the interpreter); other programs run on the wasmi
-  interpreter. MicroPython is built in for quick one-liners (`!py 17*23`). `make xcc` adds a C compiler:
+  interpreter. MicroPython is built in for quick one-liners (`!py 17*23`). the C compiler `cc` is on the release data disk (source builds: `make xcc`):
   `!run cc -o /hello.wasm /hello.c` builds a program that `!run /hello.wasm` runs, and the agent can use it too
   (write the .c file, compile, fix the reported line; 2 of 12 C tasks on the 2B systemist before a fine-tune for it). `make lua-src` adds Lua's sources: Lua 5.4 builds on ringzero itself.
 - **A Unix-like file tree.** `/proc` (cpuinfo, meminfo, uptime, devices, kmsg), `/sys` (disk, PCI devices, cores and
