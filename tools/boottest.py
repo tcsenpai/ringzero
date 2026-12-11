@@ -6,7 +6,7 @@ virtio-blk data disk like the make run targets. NET=1 adds a virtio-net NIC (QEM
 T76c: these items run right after the item before them, without waiting for a prompt (for a program that is running):
 "MON CMD" a QEMU monitor command (sendkey f4, mouse_move 5 5, ...), "SLEEP N", "SHOT NAME" a screenshot NAME.png,
 "MOVE X Y" the PS/2 mouse to screen pixel X,Y (the first one homes it at 0,0), "CLICK", "DCLICK" (left button)."""
-import os, re, shutil, socket, subprocess, sys, time
+import atexit, os, re, shutil, signal, socket, subprocess, sys, time
 from screenshot import mon, ppm_to_png
 
 iso, mode, out = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -73,10 +73,20 @@ IMM = ("MON ", "SLEEP ", "SHOT ", "MOVE ", "CLICK", "DCLICK")
 
 t0 = time.time()
 p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def stop():
+    """QEMU never outlives this script (a timeout or a dropped ssh session left 6-8G guests running)"""
+    if p.poll() is None:
+        p.terminate()
+        try: p.wait(timeout=10)
+        except subprocess.TimeoutExpired: p.kill(); p.wait()
+atexit.register(stop)
+for sig in (signal.SIGTERM, signal.SIGHUP): signal.signal(sig, lambda *_: sys.exit(1))
 ser = None
-while ser is None and time.time() - t0 < 10:
+while ser is None and time.time() - t0 < 30 and p.poll() is None:
     try: ser = socket.socket(socket.AF_UNIX); ser.connect(ser_path)
     except OSError: ser = None; time.sleep(0.1)
+if ser is None: stop(); sys.exit(f"QEMU did not open {ser_path} (exit {p.returncode})")
 ser.settimeout(0.05)
 buf, stamps, prompts, sent, answered, wait_until = b"", [], 0, 0, 0, 0
 tlog, last_rx = open(f"{out}/timed.log", "w"), time.time()
@@ -94,6 +104,7 @@ while time.time() - t0 < int(os.environ.get("TIMEOUT", "900")) and p.poll() is N
     # T112: every fault dump (exception or panic) ends with "-> halt": stop there, not at its first line
     if any(k in text for k in ("-> halt", "M0 FAIL", "model_init failed")): break
     if stamps and time.time() - last_rx > 180: break  # silent for 3 min after output started: hung
+    if not stamps and not buf and time.time() - t0 > 120: break  # no serial output at all in 2 min: not booting
     # T21: CONFIRM=n answers every y/N question no (never yes: the human gate stays closed in tests)
     if os.environ.get("CONFIRM") == "n" and text.count("[y/N]") > answered:
         answered = text.count("[y/N]"); time.sleep(0.5); ser.sendall(b"n\r")
@@ -120,13 +131,14 @@ if buf:
 tlog.close()
 try: time.sleep(1); mon(mon_path, f"screendump {out}/screen.ppm"); time.sleep(1)
 except OSError: pass
-p.terminate(); p.wait(timeout=10)
+stop()
 if not os.path.exists(f"{out}/screen.ppm"): print(open(f"{out}/timed.log").read()); sys.exit("no screendump")
 
 ppm_to_png(f"{out}/screen.ppm", f"{out}/screen.png")
 log = "\n".join(l for _, l in stamps)
 at = lambda k: next((round(t, 2) for t, l in stamps if k in l), None)
 res = "PASS" if "SELFTEST PASS" in log else "FAIL" if "SELFTEST FAIL" in log else \
-      "CRASH" if ("PANIC" in log or "EXCEPTION" in log) else "TIMEOUT"
+      "CRASH" if ("PANIC" in log or "EXCEPTION" in log) else \
+      "n/a" if "SELFTEST n/a" in log else "TIMEOUT"  # 4B: no golden, the prompt is the check
 print(f"[{mode} smp={smp}] banner at {at('ringzero Qwen')}s, selftest {res}, {sent}/{len(cmds)} commands sent")
 print(open(f"{out}/timed.log").read())
