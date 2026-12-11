@@ -106,7 +106,7 @@ FAT entries.
 Every other change under /proc, /sys, /dev and the two virtual /etc files fails with `read-only file system`
 (programs: EROFS 69). `!cat` and the agent's cat refuse a device but /dev/null (`is a device: read it with a
 program, e.g. head -c 16 /dev/urandom`), so an endless /dev/zero never reaches a tool result. The file indexer
-skips /var/lib/ringzero, /tmp, /lib and the virtual trees. The agent's `meminfo`, `cpuinfo`, `uptime` and
+skips /var/lib/ringzero, /tmp, /lib, /usr and the virtual trees. The agent's `meminfo`, `cpuinfo`, `uptime` and
 `list_cores` tools answer with /proc/meminfo, /proc/cpuinfo, /proc/uptime and /sys/devices/system/cpu, and their
 descriptions name the file (taking them out of the prompt failed the T55 tooleval gate); the system prompt says the
 tree is Unix-like, names the files that answer common questions (/proc/meminfo, cpuinfo, uptime, version, mounts,

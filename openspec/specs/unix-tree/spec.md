@@ -150,6 +150,14 @@ Source: kernel/src/layout.rs init, tmp_clean; kernel/src/hib.rs boot; kernel/src
 - **WHEN** /tmp/a.txt exists and the user types `/hibernate discard` then `!poweroff` and boots again
 - **THEN** /tmp is empty
 
+### Requirement: File indexer skips system trees
+The file indexer SHALL walk only the user's files: it SHALL not walk /tmp, /lib, /usr (headers, libraries, sources, licenses), /var/lib/ringzero or the virtual /proc, /sys, /dev and /etc trees.
+Source: kernel/src/fs.rs indexed
+
+#### Scenario: License texts stay out of memory
+- **WHEN** /usr/share/licenses/sqlite/LICENSE exists and the user asks the agent to search the files for "share freely"
+- **THEN** no hit names a path under /usr
+
 ### Requirement: ringzero data under /var/lib/ringzero
 The system SHALL keep its own files under /var/lib/ringzero (mem/journal.log, mem/facts.log, mem/episodes.log, mem/index.bin, mem/index.tsv, hib/image.bin, bootsnap.bin, layout), and the file indexer SHALL not walk that tree.
 Source: kernel/src/layout.rs JOURNAL, FACTS, EPISODES, INDEX, HIB, BOOTSNAP; kernel/src/agentd.rs INDEX_LIST; kernel/src/fs.rs indexed, walk

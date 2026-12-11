@@ -201,12 +201,12 @@ fn check_rw(path: &str) -> Result<&str, &'static str> {
     if mount_of(rel).0 != Mount::Fat { Err(ROFS) } else { Ok(rel) }
 }
 
-/// T55: /tmp, /var/lib/ringzero (ringzero's data), /lib (CPython's stdlib) and the virtual mounts are not the
-/// user's documents: the file indexer skips them.
+/// T55: /tmp, /var/lib/ringzero (ringzero's data), /lib (CPython's stdlib), /usr (headers, libraries, sources,
+/// licenses) and the virtual mounts are not the user's documents: the file indexer skips them.
 pub fn indexed(path: &str) -> bool {
     let Ok(rel) = check(path) else { return false };
     let under = |d: &str| rel.len() >= d.len() && rel[..d.len()].eq_ignore_ascii_case(d) && matches!(rel.as_bytes().get(d.len()), None | Some(b'/'));
-    mount_of(rel).0 == Mount::Fat && !["tmp", "lib", "var/lib/ringzero"].iter().any(|d| under(d))
+    mount_of(rel).0 == Mount::Fat && !["tmp", "lib", "usr", "var/lib/ringzero"].iter().any(|d| under(d))
 }
 
 /// The checked path in one spelling ("/a/b"), the key the indexer uses.

@@ -1,0 +1,24 @@
+--- a/tools/boottest.py	2026-12-11 09:25:41
++++ b/tools/boottest.py	2026-12-11 09:25:49
+@@ -74,9 +74,11 @@
+ t0 = time.time()
+ p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+ ser = None
+-while ser is None and time.time() - t0 < 10:
++while ser is None and time.time() - t0 < 30 and p.poll() is None:
+     try: ser = socket.socket(socket.AF_UNIX); ser.connect(ser_path)
+     except OSError: ser = None; time.sleep(0.1)
++if ser is None:  # no serial socket: stop QEMU instead of leaving a 6-8G guest orphaned
++    p.terminate(); p.wait(timeout=10); sys.exit(f"QEMU did not open {ser_path} (exit {p.returncode})")
+ ser.settimeout(0.05)
+ buf, stamps, prompts, sent, answered, wait_until = b"", [], 0, 0, 0, 0
+ tlog, last_rx = open(f"{out}/timed.log", "w"), time.time()
+@@ -127,6 +129,7 @@
+ log = "\n".join(l for _, l in stamps)
+ at = lambda k: next((round(t, 2) for t, l in stamps if k in l), None)
+ res = "PASS" if "SELFTEST PASS" in log else "FAIL" if "SELFTEST FAIL" in log else \
+-      "CRASH" if ("PANIC" in log or "EXCEPTION" in log) else "TIMEOUT"
++      "CRASH" if ("PANIC" in log or "EXCEPTION" in log) else \
++      "n/a" if "SELFTEST n/a" in log else "TIMEOUT"  # 4B: no golden, the prompt is the check
+ print(f"[{mode} smp={smp}] banner at {at('ringzero Qwen')}s, selftest {res}, {sent}/{len(cmds)} commands sent")
+ print(open(f"{out}/timed.log").read())
