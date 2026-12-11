@@ -14,7 +14,8 @@
 #   lua.wasm        Lua, built with wasi-sdk; setjmp/longjmp via Binaryen's Asyncify (tools/wasm/c)
 #   python3.wasm    CPython, the wasm32-wasip1 release build from brettcannon/cpython-wasi-build (a CPython
 #                   core developer's builds, the ones the CPython docs point to), its stdlib in lib/python3.15
-# T186: licenses/<app>/LICENSE next to them, for /usr/share/licenses/<app> (lua: the MIT notice at the end of lua.h)
+# T186: licenses/<app>/LICENSE next to them, for /usr/share/licenses/<app> (lua: the MIT notice at the end of lua.h);
+# T197: the same for coreutils, ripgrep, kibi, jaq, quickjs, python, sqlite
 set -eu
 OUT=${1:-build/wasm}
 J=${J:-12} # build threads
@@ -117,6 +118,37 @@ cc_init() {
     mkdir -p "$OUT/licenses/lua"
     tar xzf "$DL/lua-$LUA.tar.gz" -O lua-$LUA/src/lua.h | sed -n '/^\* Copyright (C)/,/^\*\*\*\*/{/^\*\*\*\*/d;s/^\* \{0,1\}//;p}' >"$OUT/licenses/lua/LICENSE"
     grep -q 'Permission is hereby granted' "$OUT/licenses/lua/LICENSE" || { rm -f "$OUT/licenses/lua/LICENSE"; echo "no license in lua.h"; exit 1; }
+}
+# T197: the other third-party apps' licenses, each file pinned by SHA-256 (crates: the published .crate archive)
+lic_crate() { # lic_crate DIR NAME VERSION SHA FILE...: FILEs from the crate archive into licenses/DIR
+    d=$1 n=$2 v=$3 s=$4
+    shift 4
+    [ -e "$OUT/licenses/$d/$1" ] && return
+    fetch https://static.crates.io/crates/$n/$n-$v.crate $s
+    mkdir -p "$OUT/licenses/$d"
+    for f; do tar xzf "$DL/$n-$v.crate" -O "$n-$v/$f" >"$OUT/licenses/$d/$f"; done
+}
+lic_file() { # lic_file DIR URL SHA: one license file into licenses/DIR, under the URL's file name, checked
+    l=$OUT/licenses/$1/$(basename "$2")
+    [ -e "$l" ] && return
+    mkdir -p "$OUT/licenses/$1" && curl -fsSL -o "$l.part" "$2"
+    echo "$3  $l.part" | sha256sum -c --quiet - || { rm -f "$l.part"; echo "checksum mismatch: $2"; exit 1; }
+    mv "$l.part" "$l"
+}
+lic_crate coreutils coreutils $COREUTILS 0c36f1cd46a6a46d40ccfa4fdcabd0beb3097c5abc1c4357d4bbb5a92bb6224e LICENSE
+lic_crate ripgrep ripgrep $RIPGREP a30750b6d0743bfdd2656ebbaf4555aa278c43144b84bc389bcbfa399485ec71 COPYING LICENSE-MIT UNLICENSE
+lic_crate kibi kibi $KIBI 4b7f415385230d5e391d86d8107f147bee7ec15048ab899c523ccea75b95b3ba LICENSE-MIT LICENSE-APACHE
+# the jaq crate ships no license file: the repository's, at the release tag
+lic_file jaq https://raw.githubusercontent.com/01mf02/jaq/v$JAQ/LICENSE-MIT 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
+lic_file quickjs https://raw.githubusercontent.com/quickjs-ng/quickjs/$QJS/LICENSE 96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171
+lic_file python https://raw.githubusercontent.com/python/cpython/v$PY/LICENSE b0e25a78cffb43f4d92de8b61ccfa1f1f98ecbc22330b54b5251e7b6ba010231
+# SQLite is public domain: the blessing from sqlite3.h stands in for a license
+[ -e "$OUT/licenses/sqlite/LICENSE" ] || {
+    fetch https://www.sqlite.org/2026/sqlite-amalgamation-$SQLITE.zip $SQLITE_SHA
+    mkdir -p "$OUT/licenses/sqlite"
+    unzip -p "$DL/sqlite-amalgamation-$SQLITE.zip" sqlite-amalgamation-$SQLITE/sqlite3.h \
+        | sed -n '/The author disclaims copyright/,/May you share freely/{s/^\*\* \{0,4\}//;p;/May you share freely/q}' >"$OUT/licenses/sqlite/LICENSE"
+    grep -q 'May you share freely' "$OUT/licenses/sqlite/LICENSE" || { rm -f "$OUT/licenses/sqlite/LICENSE"; echo "no blessing in sqlite3.h"; exit 1; }
 }
 [ -e "$OUT/python3.wasm" ] || {
     fetch https://github.com/brettcannon/cpython-wasi-build/releases/download/v$PY/python-$PY-wasi_sdk-$PY_SDK.zip $PY_SHA

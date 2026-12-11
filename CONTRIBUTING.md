@@ -45,8 +45,9 @@ formats are not required.
   specs and the website. The list is in [docs/SURFACES.md](docs/SURFACES.md); run `tools/surfaces_check.sh`
   before opening the pull request.
 - Numbers in docs are measured, not estimated. Plain English, no marketing words.
-- Code is GPL-2.0-or-later. New dependencies must be MIT, Apache, BSD, zlib, MPL or GPL-2.0(-or-later), no
-  GPL-3.0-only code (see the license notes in INFO.md).
+- Code is GPL-2.0-or-later. New dependencies must be MIT, Apache, BSD, 0BSD, ISC, zlib, MPL, Unlicense, public
+  domain, PSF-2.0 or GPL-2.0(-or-later), data may also be CDLA-Permissive-2.0; no GPL-3.0-only code (see the
+  license notes in INFO.md). A third-party /bin app ships its license in /usr/share/licenses/NAME.
 - AI-assisted contributions are fine; say so in one line in the pull request.
 
 ## Where to start
