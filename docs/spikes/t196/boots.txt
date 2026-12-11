@@ -1,0 +1,7 @@
+T196 TSC median-of-3 boot test, commit e24373f, 2B q8 ISO (MANUAL_VECTORS=0, no cwasm manifest), boottest.py headless, selftest PASS = ready
+bios1 PASS time: TSC 1997.078 MHz (PIT ch2, median of 3 x 20 ms, spread 77 kHz)
+bios2 PASS time: TSC 1997.144 MHz (PIT ch2, median of 3 x 20 ms, spread 156 kHz)
+bios3 PASS time: TSC 1997.813 MHz (PIT ch2, median of 3 x 20 ms, spread 454 kHz)
+bios4 PASS time: TSC 1997.516 MHz (PIT ch2, median of 3 x 20 ms, spread 199 kHz)
+bios5 PASS time: TSC 1997.514 MHz (PIT ch2, median of 3 x 20 ms, spread 149 kHz)
+uefi PASS time: TSC 1997.544 MHz (PIT ch2, median of 3 x 20 ms, spread 63 kHz)
