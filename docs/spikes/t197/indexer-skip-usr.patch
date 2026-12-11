@@ -1,0 +1,33 @@
+diff --git a/INFO.md b/INFO.md
+index f14c9c9..bb6e91d 100644
+--- a/INFO.md
++++ b/INFO.md
+@@ -106,7 +106,7 @@ FAT entries.
+ Every other change under /proc, /sys, /dev and the two virtual /etc files fails with `read-only file system`
+ (programs: EROFS 69). `!cat` and the agent's cat refuse a device but /dev/null (`is a device: read it with a
+ program, e.g. head -c 16 /dev/urandom`), so an endless /dev/zero never reaches a tool result. The file indexer
+-skips /var/lib/ringzero, /tmp, /lib and the virtual trees. The agent's `meminfo`, `cpuinfo`, `uptime` and
++skips /var/lib/ringzero, /tmp, /lib, /usr and the virtual trees. The agent's `meminfo`, `cpuinfo`, `uptime` and
+ `list_cores` tools answer with /proc/meminfo, /proc/cpuinfo, /proc/uptime and /sys/devices/system/cpu, and their
+ descriptions name the file (taking them out of the prompt failed the T55 tooleval gate); the system prompt says the
+ tree is Unix-like, names the files that answer common questions (/proc/meminfo, cpuinfo, uptime, version, mounts,
+diff --git a/kernel/src/fs.rs b/kernel/src/fs.rs
+index 99d08b6..1630eaf 100644
+--- a/kernel/src/fs.rs
++++ b/kernel/src/fs.rs
+@@ -201,12 +201,12 @@ fn check_rw(path: &str) -> Result<&str, &'static str> {
+     if mount_of(rel).0 != Mount::Fat { Err(ROFS) } else { Ok(rel) }
+ }
+ 
+-/// T55: /tmp, /var/lib/ringzero (ringzero's data), /lib (CPython's stdlib) and the virtual mounts are not the
+-/// user's documents: the file indexer skips them.
++/// T55: /tmp, /var/lib/ringzero (ringzero's data), /lib (CPython's stdlib), /usr (headers, libraries, sources,
++/// licenses) and the virtual mounts are not the user's documents: the file indexer skips them.
+ pub fn indexed(path: &str) -> bool {
+     let Ok(rel) = check(path) else { return false };
+     let under = |d: &str| rel.len() >= d.len() && rel[..d.len()].eq_ignore_ascii_case(d) && matches!(rel.as_bytes().get(d.len()), None | Some(b'/'));
+-    mount_of(rel).0 == Mount::Fat && !["tmp", "lib", "var/lib/ringzero"].iter().any(|d| under(d))
++    mount_of(rel).0 == Mount::Fat && !["tmp", "lib", "usr", "var/lib/ringzero"].iter().any(|d| under(d))
+ }
+ 
+ /// The checked path in one spelling ("/a/b"), the key the indexer uses.
