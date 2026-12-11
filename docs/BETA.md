@@ -11,7 +11,7 @@ disk image, and the model can be wrong.
 |---|---|---|---:|---:|
 | `ringzero-0.2.0-4b-q4.iso` | `ringzero Qwen35@4b.q4-Qwen3@0.6b` | Qwen3.5-4B systemist (our tool-call fine-tune, since 0.1.3), MLP in Q4_0, the rest Q8_0 (**recommended**: best tool use) | 8G | about 20 tok/s |
 | `ringzero-0.2.0-2b-q8.iso` | `ringzero Qwen35@2b-Qwen3@0.6b` | Qwen3.5-2B systemist Q8_0, since 0.1.3 (faster, weaker tool use) | 6G | about 34 tok/s |
-| `disk.img` | - | the data disk for either ISO: 2048 MiB FAT32 (512 MiB before 0.2.0) with python3, sqlite3, jq, lua, qjs, rg, coreutils, kibi and the C compiler cc in `/bin` (precompiled for Wasmtime in `/var/lib/ringzero/cwasm`), CPython's library in `/lib/python3.15`, C headers and libc in `/usr/include` and `/usr/lib`, the demo inputs in `/demo` | - | - |
+| `disk.img` | - | the data disk for either ISO: 2048 MiB FAT32 (512 MiB before 0.2.0) with python3, sqlite3, jq, lua, qjs, rg, coreutils, suckless sbase's grep, sed, find, ed, tar and more, kibi and the C compiler cc in `/bin` (precompiled for Wasmtime in `/var/lib/ringzero/cwasm`), CPython's library in `/lib/python3.15`, C headers and libc in `/usr/include` and `/usr/lib`, the demo inputs in `/demo` | - | - |
 
 Both editions include Qwen3-Embedding-0.6B for the memory index, the built-in manual with its vectors and, since
 0.1.2, the goal judge (decider-0.8b tune, `boot/judge.asmbin`, off by default: `!set judge on`). The systemist agents
@@ -55,15 +55,15 @@ Measured on the Linux build box (Ryzen AI 9 HX 370, QEMU 10.2 with KVM, 8 vCPUs)
 | one step below | 6G: `model_init failed (-4)` at boot, no prompt | 3G: `model_init failed (-4)` |
 | QEMU process size on the host (RSS, after the test) | 5.9 GB at 7G, 6.8 GB at 8G | 4.0 GB at 4G, 4.8 GB at 5G |
 | host RAM free to start it | guest RAM + about 1 GiB (`make run-*` asks for 10 GiB free for an 8G guest) | guest RAM + about 1 GiB (8 GiB for 6G) |
-| ISO size | 4,027,955,200 bytes (3.75 GiB) | 2,681,948,160 bytes (2.50 GiB) |
+| ISO size | 4,849,061,888 bytes (4.52 GiB) | 3,503,054,848 bytes (3.26 GiB) |
 
 - **CPU**: x86-64 with AVX2, FMA, F16C and XSAVE, passed to the guest (`-cpu host`). Without any one of them the
   kernel stops at boot with `PANIC ... engine needs AVX2+FMA+F16C+XSAVE` (tested by removing each flag with
   `-cpu host,-avx2`, `-fma`, `-f16c`). AVX-512 and AVX-VNNI are not needed: `-cpu Haswell-noTSX` (AVX2 + FMA + F16C,
   no AVX-512, no VNNI) boots and runs a tool call and python3; VNNI, when present, only speeds up the prompt prefill.
 - **Disk**: `disk.img` was 512 MiB (FAT32, 64 MiB used by the programs and CPython's library, 447 MiB free). Since
-  0.2.0 it is 2048 MiB and also carries the C compiler and the precompiled `.cwasm` files (173 MiB): 1806 MiB free
-  on a fresh copy, 1590 MiB after a 4B session of 10 agent turns and 6 programs and its hibernation (boot cache
+  0.2.0 it is 2048 MiB and also carries the C compiler and the precompiled `.cwasm` files (178 MiB): 1801 MiB free
+  on a fresh copy (1687 MiB after the 4B's first boot), about 1585 MiB after a 4B session of 10 agent turns and 6 programs and its hibernation (boot cache
   111 MiB, hibernation image 106 MiB). The first
   boot writes a 96 MiB prompt cache to it and every poweroff a hibernation image (91 to 197 MiB in the tests).
 - **Host**: Linux with KVM. Without KVM (TCG) it is not tested and would be far too slow.
@@ -191,21 +191,35 @@ last kernel changes after them (the `/help` text, the snapshot pool fix) were ch
 
 ## Checks for 0.2.0
 
-Run on 2026-12-10 on the Linux build box, QEMU/KVM, 8 vCPUs, one guest at a time under the VM lock, on ISOs built the
-release way from the release branch before the tag (apps, then `make xcc`, then the ISO; the release files of
-`tools/release.sh 0.2.0` are built after the commit that records these results).
+Run on 2026-12-11 on the Linux build box, QEMU/KVM, 8 vCPUs, one guest at a time under the VM lock, on the files of
+`tools/release.sh 0.2.0` built from the release commit (674c44e, before the tag) in `build/release-0.2.0`.
 
 | # | Check | Result | Evidence |
 |---|---|---|---|
-| 1 | Boot, 2B BIOS and UEFI, 4B BIOS, fresh disk | **pass** | 2B: `SELFTEST PASS` (the systemist golden); 4B: `SELFTEST n/a`; banner and `/proc/version` say `0.2.0 beta`; `wt: Wasmtime 44.0.3 AOT, 12 pinned .cwasm` |
-| 2 | `/prefill 32` state hash | **pass** | base 2B `0xe859887b6c814ea3` (main's value since T187); systemist 2B `0xbbfb93f667d2d06b`; 4B `0xb329168fd5265103` |
-| 3 | `/man check`, the new sections | **pass** | 93/93 rows byte-identical (8.6 s); `/man network`, `/man events`, `/man compile C` find Network, Kernel events, Compiling C |
-| 4 | Programs on Wasmtime, the DEMOS C block, rztest | **pass** | cc 54 ms, `hello from C`; lua, sqlite3, python3 3.15.2, jq from `.cwasm`; `rztest: PASS 24/24` |
-| 5 | Network (QEMU user networking) | **pass** | DHCP 10.0.2.15, `!host example.com`, `!curl https://example.com` |
-| 6 | 4B long session and hibernation, 2 GiB disk | **pass** | 10 agent turns, 6 programs: snapshot pool 512 MiB full after 7 points; poweroff saved 7 points, 106 MiB; disk 1806 -> 1590 MiB free |
-| 7 | Upgrade from the 0.1.3 disk | **pass** | 0.1.3 2B: `/remember colour teal`, a note, `!set temperature 0.4`, `!poweroff`. 0.2.0 2B: `/facts` has the fact, the note reads back, `settings: 6 values loaded`, boot cache and hibernation rebuilt (key differs); programs run on wasmi (`.cwasm` missing), no cc. After copying `/bin`, `/usr`, `/var/lib/ringzero/cwasm` with mtools: lua and cc from `.cwasm`, the C block works, the fact is kept |
-| 8 | tooleval, M45 protocol (2B q8 6G, `SLOT=200`, constrain on, confidence on, fresh disk, 120 s idle), 0.1.3 and 0.2.0 ISO | **pass**: equal | both: spike 21/30 correct, 21 first call right, 8 args exact; in-OS 30/32 correct, 29 first call right, info 8/8; calls 46 + 34; malformed 0, schema errors 0, grammar lines not valid 0. Call-round decode 64.7 / 65.1 tok/s (0.1.3) and 61.9 / 62.2 (0.2.0) |
-| 9 | `tools/surfaces_check.sh` | **pass** | |
+| 1 | Boot, both ISOs, BIOS and UEFI, fresh disk (2B at 6G, 4B at 8G) | **pass** | 2B: `SELFTEST PASS` (the systemist golden) on both; 4B: `SELFTEST n/a` on both; banner and `/proc/version` say `0.2.0 beta` and `(Toolbox)`; `wt: Wasmtime 44.0.3 AOT, 26 pinned .cwasm`; `layout: new disk`; `boot/model.asmbin` SHA-256 `7a59253b...0cb17182` (2B) and `00353d93...af2084c1` (4B) |
+| 2 | `/prefill 32` state hash | not run on the RC | pre-RC values: base 2B `0xe859887b6c814ea3`, systemist 2B `0xbbfb93f667d2d06b`, 4B `0xb329168fd5265103` |
+| 3 | `/man check` | **pass** | 93/93 rows byte-identical on all four boots (8.8 s); `/man network`, `/man events`, `/man compile C` not run again on the RC |
+| 4 | The DEMOS C block, rztest | **pass** | `hello from C` on all four boots; cc from `.cwasm` in 51 to 60 ms (584 ms once, on the first boot of the run); `rztest: PASS 24/24` on all four boots |
+| 5 | Network (QEMU user networking) | not run on the RC | pre-RC: DHCP 10.0.2.15, `!host example.com`, `!curl https://example.com` |
+| 6 | Fresh disk free space | **pass** | pristine image 1801 MiB free (461,068 4 KiB clusters); `!df` at the first prompt: 2B 1758 MiB (boot cache 42 MiB), 4B 1687 MiB (boot cache 113 MiB); MemAvailable after boot: 2B 496 MiB (BIOS) / 628 MiB (UEFI), 4B 678 / 629 MiB |
+| 7 | Upgrade from the 0.1.3 disk (a copy of the release `disk.img`) | **pass** | 0.1.3 2B: `/remember colour teal`, `!write /notes/up020.txt`, `!set temperature 0.4`, `!poweroff`. 0.2.0 2B: `/facts` has the fact, the note reads back, `settings: 6 values loaded`, boot cache and hibernation rebuilt (key differs), 404 MiB free; lua runs on wasmi (`lua.cwasm is missing: wasmi`). After copying `/bin`, `/usr`, `/var/lib/ringzero/cwasm` with mtools: 224 MiB free, lua and cc from `.cwasm`, the C block works, the fact is kept, the hibernation resumes (same state hash) |
+| 8 | tooleval, M45 protocol (2B q8 6G, `SLOT=200`, constrain on, confidence on, fresh disk, 120 s idle), RC ISO | **pass** (new baseline) | spike 22/30 correct, 21 first call right, 8 args exact; in-OS 30/32 correct, 29 first call right, info 8/8; calls 39 + 35; malformed 0, schema errors 0, grammar lines not valid 0. Call-round decode 62.3 / 61.5 tok/s. Pre-RC (0.1.3 and 0.2.0 ISOs): spike 21/30, 21, 8; calls 46 + 34; in-OS equal |
+| 9 | tooleval, M45 protocol (4B q4 8G, same settings), RC ISO | **pass**: equal to 0.1.3 | spike 23/30 correct, 21 first call right, 9 args exact; in-OS 30/32 correct, 29 first call right, info 8/8; calls 40 + 37 (0.1.3: 37 + 37); malformed 0, schema errors 0, grammar lines not valid 0. Call-round decode 30.9 / 31.9 tok/s |
+| 10 | 4B long session and hibernation, 2 GiB disk | not run on the RC | pre-RC: 10 agent turns, 6 programs; poweroff saved 7 points, 106 MiB; disk 1806 -> 1590 MiB free |
+| 11 | `tools/surfaces_check.sh`, `tools/spec_gen.py --check` | **pass** | run by `tools/release.sh` |
+| 12 | Release files from `tools/release.sh 0.2.0` | **pass** | both ISOs, the disk `.xz`, `SHA256SUMS`, `hf/` and `hf-models/` (3 repos) in `build/release-0.2.0`; sizes below |
+
+Release files (`build/release-0.2.0`; the SHA-256 sums are in `SHA256SUMS` of the release, the ISOs are rebuilt after
+this commit):
+
+| File | Bytes |
+|---|---:|
+| `ringzero-0.2.0-4b-q4.iso` | 4,849,061,888 |
+| `ringzero-0.2.0-2b-q8.iso` | 3,503,054,848 |
+| `ringzero-0.2.0-disk.img.xz` | 124,385,756 |
+
+Note on the MemAvailable values in row 6: /proc/meminfo printed 507,877 kB (2B BIOS), 643,369 kB (2B UEFI),
+694,269 kB (4B BIOS), 644,417 kB (4B UEFI); MiB above = kB / 1024.
 
 ## Checks for 0.1.3
 

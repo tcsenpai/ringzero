@@ -13,7 +13,7 @@ Website: https://tcsenpai.github.io/ringzero-site/
 |---|---|---|
 | `ringzero-0.2.0-4b-q4.iso` | Hugging Face: https://huggingface.co/Pleistocene/ringzero | recommended: the 4B systemist (Q4 MLP) + Qwen3-Embedding-0.6B + the goal judge |
 | `ringzero-0.2.0-2b-q8.iso` | Hugging Face | the 2B systemist (Q8) + Qwen3-Embedding-0.6B + the goal judge: smaller and faster |
-| `ringzero-0.2.0-disk.img.xz` | this release | data disk with python3, sqlite3, jq, lua, QuickJS, ripgrep, coreutils, an editor, the C compiler and the demo files, plus their precompiled `.cwasm` files |
+| `ringzero-0.2.0-disk.img.xz` | this release | data disk with python3, sqlite3, jq, lua, QuickJS, ripgrep, coreutils, suckless sbase's grep, sed, find, ed, tar and more, an editor, the C compiler and the demo files, plus their precompiled `.cwasm` files |
 | `SHA256SUMS` | both | checksums of every file |
 
 The agent models, the embedder and the goal judge are unchanged since 0.1.3; their weights in standard format are
@@ -25,7 +25,7 @@ in the Hugging Face collection "ringzero" (`Pleistocene/ringzero-qwen3.5-2b-syst
 
 ### Programs on Wasmtime
 
-The programs on the data disk (python3, sqlite3, jq, lua, qjs, rg, coreutils, kibi, cc and the GUI demos) are
+The programs on the data disk (python3, sqlite3, jq, lua, qjs, rg, coreutils, suckless sbase's grep, sed, find, ed, tar and more, kibi, cc and the GUI demos) are
 compiled ahead of time on the build machine and run on Wasmtime 44 in ring 0. The kernel carries the SHA-256 of
 every `.cwasm` file and refuses any other; a program without a matching file (anything you build with `cc`, or a
 program whose `.cwasm` is missing) runs on the wasmi interpreter as before.
@@ -112,7 +112,7 @@ Boot the 0.2.0 ISO on your 0.1.3 disk. Facts, episodes, the journal, the memory 
 kept. The boot prompt changed, so the boot cache is rebuilt once and a hibernated 0.1.3 session is not resumed. The
 old disk has no C compiler and no `.cwasm` files, so its programs run on wasmi; to get them, copy `/bin`, `/usr`
 and `/var/lib/ringzero/cwasm` from the 0.2.0 disk with mtools while no guest is running, or start from the new
-disk. An old disk keeps its size: a 512 MiB 0.1.3 disk had 384 MiB free on its first 0.2.0 boot and 224 MiB after
+disk. An old disk keeps its size: a 512 MiB 0.1.3 disk had 404 MiB free on its first 0.2.0 boot and 224 MiB after
 that copy, enough for the 2B edition; the 4B edition needs room for its boot cache (113 MiB) and a hibernation
 image (up to 197 MiB), so use the new disk for the 4B. The new disk is 2 GiB.
 
@@ -127,8 +127,8 @@ Measured on QEMU/KVM, 8 vCPUs (details in docs/BETA.md):
 
 - CPU: x86-64 with AVX2, FMA, F16C and XSAVE, passed to the guest (`-cpu host`). AVX-512 and VNNI are not needed;
   VNNI speeds up the prompt prefill.
-- Linux host with KVM. The data disk is now 2 GiB (was 512 MiB), 1806 MiB free on a fresh copy (the `.cwasm` files
-  take 173 MiB); `ringzero-0.2.0-disk.img.xz` is 87 MB.
+- Linux host with KVM. The data disk is now 2 GiB (was 512 MiB), 1801 MiB free on a fresh copy (1687 MiB after
+  the 4B's first boot writes its boot cache; the `.cwasm` files take 178 MiB); `ringzero-0.2.0-disk.img.xz` is 124 MB.
 
 ## Run
 
@@ -158,7 +158,7 @@ for the desktop. For the 2B use `ringzero-0.2.0-2b-q8.iso` and `-m 6G`. Then typ
   snapshot pool instead of 1024 MiB (the pool now takes what fits instead of halving to 512 MiB). Each point takes
   about 52 MiB: 10 agent turns used 634 MiB (11 points), about 16 points fit. The 2B in 6 GB keeps its 1024 MiB pool.
 - After that 4B session the boot cache (111 MiB) and the hibernation image (106 MiB, 7 points) took 216 MiB of the
-  2 GiB disk: 1806 MiB free before, 1590 MiB after. On a 512 MiB disk the same session left 57 MiB free.
+  2 GiB disk: 1801 MiB free before, about 1585 MiB after. On a 512 MiB disk the same session left 57 MiB free.
 - **The agent is weak at C**: the 0.1.3 models were not trained for the compiler (2 of 12 C tasks done on the 2B).
   `!run cc` from the shell is the reliable way.
 - Programs built by `cc` run on wasmi, not Wasmtime: slower than the preinstalled ones.
