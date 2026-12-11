@@ -112,8 +112,9 @@ Boot the 0.2.0 ISO on your 0.1.3 disk. Facts, episodes, the journal, the memory 
 kept. The boot prompt changed, so the boot cache is rebuilt once and a hibernated 0.1.3 session is not resumed. The
 old disk has no C compiler and no `.cwasm` files, so its programs run on wasmi; to get them, copy `/bin`, `/usr`
 and `/var/lib/ringzero/cwasm` from the 0.2.0 disk with mtools while no guest is running, or start from the new
-disk. An old disk keeps its size: a 512 MiB 0.1.3 disk had 384 MiB free on its first 0.2.0 boot and 231 MiB after
-that copy. The new disk is 2 GiB.
+disk. An old disk keeps its size: a 512 MiB 0.1.3 disk had 384 MiB free on its first 0.2.0 boot and 224 MiB after
+that copy, enough for the 2B edition; the 4B edition needs room for its boot cache (113 MiB) and a hibernation
+image (up to 197 MiB), so use the new disk for the 4B. The new disk is 2 GiB.
 
 ## Requirements
 
