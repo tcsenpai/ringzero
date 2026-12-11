@@ -267,9 +267,9 @@ extern "C" fn kmain() -> ! {
     let osxsave = CpuId::new().get_feature_info().unwrap().has_oxsave();
     klog!(b'I', "cpu:  enabled: CR4.OSXSAVE={} XCR0={:#x} (want 0x7, or 0xe7 with AVX-512)", osxsave, xgetbv0());
 
-    let hz = smp::calibrate_tsc();
-    klog!(b'I', "time: TSC {}.{:03} MHz (PIT ch2, 20 ms window), entry TSC={} (~{} ms after TSC 0)",
-        hz / 1_000_000, hz / 1000 % 1000, tsc_entry, tsc_entry / (hz / 1000).max(1));
+    let (hz, lo, hi) = smp::calibrate_tsc();
+    klog!(b'I', "time: TSC {}.{:03} MHz (PIT ch2, median of 3 x 20 ms, spread {} kHz), entry TSC={} (~{} ms after TSC 0)",
+        hz / 1_000_000, hz / 1000 % 1000, (hi - lo) / 1000, tsc_entry, tsc_entry / (hz / 1000).max(1));
 
     // ---- memory map ----
     let hhdm = HHDM.get_response().expect("hhdm").offset();
