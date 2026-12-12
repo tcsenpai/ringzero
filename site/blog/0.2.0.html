@@ -168,7 +168,8 @@
   <p>The source tree has a build option, <code>make iso GPU=1</code>, that adds upstream llm.asm's NVIDIA Ampere
     (GA10x) driver and Qwen3.5 GPU engine to the kernel. It is for test builds only: the release images do not
     include it, and a default build compiles none of it. On an RTX 3080 Laptop GPU in a QEMU guest, the base 2B
-    decodes at 175 tok/s, against 14 tok/s on the CPU engine in the same guest. The two engines do not run the same
+    decodes at 175 tok/s. For scale: the CPU engine decodes the 2B at 14 tok/s in that laptop's guest (12 vCPUs) and
+    at about 62 tok/s in the 8-vCPU desktop guest used for the release checks. The two engines do not run the same
     weights (GGUF on the GPU, <code>.asmbin</code> on the CPU). Details: <a href="https://github.com/tcsenpai/ringzero/blob/main/docs/research/GPU_A1.md">docs/research/GPU_A1.md</a>.</p>
 
   <h2>Upgrading from 0.1.3</h2>

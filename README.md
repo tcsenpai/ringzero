@@ -47,7 +47,7 @@ The "Toolbox" release, about programs ([release notes](release/NOTES.md), [GitHu
 - **Client network.** DHCP, `!ping`, `!host`, `!curl` with HTTPS, and `/dev/tcp` and `/dev/tls` for programs. Needs a virtio-net card; the agent has no network tools.
 - **Kernel events.** With `events` set to Y, a disk over 90% full or a timer starts an agent turn by itself, with its own allowed tools and the usual y/N.
 - **Faster engine.** Prefill 2B 223 -> 470 tok/s and 4B 86 -> 176 on an AVX-512 VNNI host; a query embedding 196 -> 34 ms.
-- **Experimental GPU engine.** An NVIDIA Ampere (GA10x) driver and Qwen3.5 engine, only in `GPU=1` test builds, not in the release images. On an RTX 3080 Laptop GPU the base 2B decodes at 175 tok/s against 14 tok/s on the CPU engine in the same guest.
+- **Experimental GPU engine.** An NVIDIA Ampere (GA10x) driver and Qwen3.5 engine, only in `GPU=1` test builds, not in the release images. On an RTX 3080 Laptop GPU the base 2B decodes at 175 tok/s; the release CPU engine decodes the 2B at about 62 tok/s in an 8-vCPU guest on a desktop CPU (14 tok/s in the laptop's own guest).
 
 ## What it does
 

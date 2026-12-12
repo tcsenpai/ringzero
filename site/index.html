@@ -86,7 +86,7 @@
     <li>Client network: DHCP, <code>!ping</code>, <code>!host</code>, <code>!curl</code> with HTTPS. The agent has no network tools.</li>
     <li>Kernel events: a full disk or a timer starts an agent turn, with its own allowed tools and the usual y/N.</li>
     <li>Faster engine: prefill 2B 223 -&gt; 470 tok/s and 4B 86 -&gt; 176 on an AVX-512 VNNI host; a query embedding 196 -&gt; 34 ms.</li>
-    <li>Experimental GPU engine for NVIDIA Ampere, in test builds only, not in the release images: on an RTX 3080 Laptop GPU the base 2B decodes at 175 tok/s against 14 tok/s on the CPU engine.</li>
+    <li>Experimental GPU engine for NVIDIA Ampere, in test builds only, not in the release images: on an RTX 3080 Laptop GPU the base 2B decodes at 175 tok/s; the release CPU engine decodes the 2B at about 62 tok/s in an 8-vCPU guest on a desktop CPU.</li>
   </ul>
   <figure>
     <img src="img/desktop-0.2.0.png" alt="The ringzero 0.2.0 desktop: system panel with CPU load and decode speed on the left, the shell tab with sed output in the center, events and network panels on the right, a file strip at the bottom" width="1280" height="800" loading="lazy">
